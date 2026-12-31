@@ -6,7 +6,7 @@ A small peripheral manager for macOS and Linux, written in [Blood](https://blood
 
 ## Quick start
 
-Install the CLI and native editor with Homebrew:
+Install the CLI and native editor with Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-formulae/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/formulae/knurl` first.
 
 ```sh
 brew install nicknisi/formulae/knurl
@@ -14,7 +14,7 @@ knurl --version
 knurl-gui
 ```
 
-Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [release archive](https://github.com/nicknisi/knurl/releases/latest) for your machine. Choose one installer. No Blood toolchain is needed. Installation doesn't create or replace your config, grant device access, start a manager or enable login startup.
+Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [release archive](https://github.com/nicknisi/knurl/releases/latest) for your machine. If mise's minimum release age hides a new release, specify the exact version instead of `latest`. Choose one installer. No Blood toolchain is needed. Installation doesn't create or replace your config, grant device access, start a manager or enable login startup.
 
 | Platform | Archive |
 | --- | --- |
