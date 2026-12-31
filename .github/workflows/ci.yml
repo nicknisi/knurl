@@ -63,10 +63,12 @@ jobs:
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+      - name: Create a draft for a merged release PR
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: rp
         if: steps.check.outputs.current == 'true'
         with:
+          skip-github-pull-request: true
           config-file: .release-please-config.json
           manifest-file: .release-please-manifest.json
       - name: Publish the tested commit only after all uploads succeed
@@ -80,3 +82,11 @@ jobs:
           test "$GITHUB_SHA" = "$RELEASE_SHA"
           gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS
           gh release edit "$TAG" --draft=false --latest
+      # A draft has no public tag yet, so proposing a PR in the same pass repeats shipped commits.
+      - name: Prepare a release PR on non-release pushes
+        if: steps.check.outputs.current == 'true' && steps.rp.outputs.release_created != 'true'
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          skip-github-release: true
+          config-file: .release-please-config.json
+          manifest-file: .release-please-manifest.json
