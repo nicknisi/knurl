@@ -1,0 +1,18 @@
+{
+  "keys": {
+    "voice": "fn",
+    "rightalt": "rightalt",
+    "meta+h": "rightalt",
+    "enter": "enter",
+    "ctrl+c": "ctrl+c",
+    "ctrl+rightbracket": "ctrl+rightbracket",
+    "esc": "esc",
+    "backspace": "mod+r",
+    "wheelup": "wheelup",
+    "wheeldown": "wheeldown"
+  },
+  "apps": {
+    "com.apple.Terminal": { "backspace": "meta+t" },
+    "firefox": { "backspace": "ctrl+t" }
+  }
+}

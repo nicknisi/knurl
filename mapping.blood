@@ -1,0 +1,137 @@
+namespace au05
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Config {
+    keys: Map<str, str>
+    apps: Map<str, Map<str, str>> = Map.new()
+}
+
+// USB keyboard usage IDs. The two synthetic wheel codes are momentary.
+priv const UP: u64 = 256
+priv const DOWN: u64 = 257
+
+priv fn names() -> Vec<str> {
+    let table = Vec.filled<str>(258, "")
+    table[1] = "voice"
+    let groups = [
+        "a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5 6 7 8 9 0",
+        "enter esc backspace tab space minus equal leftbracket rightbracket backslash",
+        "semicolon quote grave comma period slash",
+        "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12",
+        "home pageup delete end pagedown right left down up",
+        "f13 f14 f15 f16 f17 f18 f19 f20",
+        "ctrl shift alt meta rightctrl rightshift rightalt rightmeta",
+        "wheelup wheeldown",
+    ]
+    let offsets: Vec<u64> = [4, 40, 51, 58, 74, 104, 224, UP]
+    for i in 0..groups.len() {
+        let group = groups[i].split(" ")
+        for j in 0..group.len() { table[offsets[i] + j] = group[j].clone() }
+    }
+    table
+}
+
+priv fn modifier(id: u64) -> bool { id >= 224 && id <= 231 }
+
+priv fn key_id(table: Vec<str>, name: str) -> u64 {
+    if name == "" { return 0 }
+    for i in 4..table.len() {
+        if table[i] == name { return i }
+    }
+    0
+}
+
+// Inputs use the literal keys the receiver sends. Only outputs have a portable mod.
+priv fn chord(table: Vec<str>, spec: str, output: bool) -> Vec<u64> {
+    if !output && spec == "voice" { return [1] }
+    // Fn has no portable USB keyboard usage. Reserve the slot after Right Meta.
+    if output && spec == "fn" { return [232] }
+    let result = Vec.new<u64>()
+    let parts = spec.split("+")
+    for i in 0..parts.len() {
+        let id: u64 = if output && parts[i] == "mod" {
+            if std.os.macos() { 227 } else { 224 }
+        } else { key_id(table, parts[i]) }
+        if id == 0 || result.contains(id) || (i + 1 < parts.len() && !modifier(id)) {
+            return []
+        }
+        if id >= UP && parts.len() != 1 { return [] }
+        if !output && i > 0 && modifier(id) && id < result[i - 1] { return [] }
+        result.push(id)
+    }
+    result
+}
+
+priv fn validate(table: Vec<str>, bindings: Map<str, str>) -> str {
+    for source in bindings.keys_view() {
+        if chord(table, source, false).is_empty() { return "invalid input: '$source'" }
+        let action = bindings.lookup(source) ?? ""
+        if action == "mic" || action == "none" { continue }
+        if action.starts_with("exec:") && action.len() > 5 && !action.contains("\0") { continue }
+        if chord(table, action, true).is_empty() { return "invalid action for $source: '$action'" }
+    }
+    ""
+}
+
+priv fn problem(table: Vec<str>, config: Config) -> str {
+    let base = validate(table, config.keys)
+    if base != "" { return base }
+    for app in config.apps.keys_view() {
+        if app.trim().is_empty() { return "empty app name" }
+        let .Some(bindings) = config.apps.get_view(app) else { continue }
+        let err = validate(table, bindings)
+        if err != "" { return "$app: $err" }
+    }
+    ""
+}
+
+priv fn resolve(config: Config, app: str, source: str) -> str {
+    if config.apps.get_view(app) is .Some(overrides) {
+        if overrides.lookup(source) is .Some(action) { return action }
+    }
+    config.keys.lookup(source) ?? "none"
+}
+
+priv struct State {
+    // Remember the actual output until key-up, even when the foreground app changes.
+    held: Map<u64, Vec<u64>> = Map.new()
+    counts: Vec<u64> = Vec.filled<u64>(258, 0)
+}
+
+priv fn source_name(state: State, table: Vec<str>, id: u64) -> str {
+    let name = ""
+    if id >= 4 && id < UP {
+        for m in 224..232 {
+            if state.held.contains(m) { name.push("${table[m]}+") }
+        }
+    }
+    name.push(table[id])
+    name
+}
+
+// Positive codes are down, negative codes are up. Shared modifiers stay down.
+priv fn release(mut state: State, id: u64) -> Vec<i32> {
+    let .Some(keys) = state.held.remove(id) else { return [] }
+    let events = Vec.new<i32>()
+    for i in 0..keys.len() {
+        let key = keys[keys.len() - 1 - i]
+        state.counts[key] -= 1
+        if state.counts[key] == 0 && key < UP { events.push(-key.to_i32()) }
+    }
+    events
+}
+
+priv fn press(mut state: State, id: u64, keys: Vec<u64>) -> Vec<i32> {
+    if state.held.contains(id) { return [] }
+    let events = Vec.new<i32>()
+    for key in keys {
+        if state.counts[key] == 0 || key >= UP { events.push(key.to_i32()) }
+        state.counts[key] += 1
+    }
+    state.held.insert(id, keys.clone())
+    if id >= UP {
+        for e in release(mut state, id) { events.push(e) }
+    }
+    events
+}

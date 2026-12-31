@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>AU05 · Key map</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: auto; max-width: 1060px; padding: 4vw; color: #1c2b27; background: #f6f6f1; font: 16px/1.5 system-ui, sans-serif }
+  header, .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+  main { display: grid; grid-template-columns: 1.25fr 1fr; gap: 24px; margin-top: 24px }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: 28px; letter-spacing: -1px }
+  h2 { font-size: 18px }
+  p, small { font-size: 14px; color: #53635d }
+  section, aside { background: white; border: 1px solid #d6ddd7; padding: 20px; border-radius: 16px; margin-bottom: 16px }
+  aside { align-self: start; position: sticky; top: 16px }
+  button, input { color: inherit; border-radius: 7px; border: 1px solid #b3bfb8; padding: 8px 10px; font: inherit; min-width: 0 }
+  input { width: 100%; font: 14px ui-monospace, monospace }
+  button { cursor: pointer; background: white; font-weight: 600; font-size: 14px }
+  button:hover { background: #edf4ee }
+  #save { color: white; background: #116042; border-color: transparent }
+  #save:disabled { opacity: .5; cursor: default }
+  .row { display: grid; align-items: center; grid-template-columns: 1fr 1fr 34px; gap: 8px; margin: 8px 0 }
+  .row button { padding: 6px; border-color: transparent; font-size: 16px }
+  .line input { flex: 1 }
+  pre { background: #182b24; color: #def7dc; padding: 16px; border-radius: 10px; overflow: auto; max-height: 43vh; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere }
+  #message { color: #a33711; margin: 8px 0 }
+  code { color: #105939 }
+  @media (max-width: 780px) { main { grid-template-columns: 100% } aside { position: static } }
+</style>
+<header>
+  <h1>AU05 / Key map</h1>
+  <button id="open">Open JSON</button><input id="file" type="file" accept=".json,application/json" hidden>
+</header>
+<p>Run <code>au05 monitor</code> and press each control. Use the reported names as inputs.</p>
+<main>
+  <div>
+    <div id="profiles"></div>
+    <button id="add">+ App profile</button>
+  </div>
+  <aside>
+    <div class="line"><h2>config.json</h2><button id="save">Download JSON</button></div>
+    <p id="message" role="status"></p>
+    <pre id="preview" aria-label="JSON preview"></pre>
+    <p>Use a shortcut like <code>mod+shift+t</code>, a single key, <code>fn</code>, <code>mic</code>, <code>none</code> or <code>exec:program</code>. Only use trusted programs.</p>
+    <br>
+    <p>App profiles override individual defaults. Save to <code>~/.config/au05/config.json</code>, run <code>au05 check</code> and restart the manager. No changes are applied here.</p>
+  </aside>
+</main>
+<template id="profile">
+  <section>
+    <div class="line"><input aria-label="App ID" placeholder="App ID from au05 monitor"><button>Remove profile</button></div>
+    <div class="row"><small>Input</small><small>Action</small></div>
+    <div class="rows"></div>
+    <button>+ Binding</button>
+  </section>
+</template>
+<template id="binding">
+  <div class="row">
+    <input aria-label="Input" placeholder="enter" spellcheck="false">
+    <input aria-label="Action" placeholder="mod+t" spellcheck="false">
+    <button aria-label="Remove binding">×</button>
+  </div>
+</template>
+<script>
+  const get = id => document.getElementById(id);
+  const profiles = get('profiles'), preview = get('preview'), message = get('message');
+  const starter = {
+  "keys": {
+  "voice": "fn",
+    "rightalt": "rightalt",
+    "meta+h": "rightalt",
+    "enter": "enter",
+    "ctrl+c": "ctrl+c",
+    "ctrl+rightbracket": "ctrl+rightbracket",
+    "esc": "esc",
+    "backspace": "mod+r",
+    "wheelup": "wheelup",
+    "wheeldown": "wheeldown"
+  },
+  "apps": {
+    "com.apple.Terminal": { "backspace": "meta+t" },
+    "firefox": { "backspace": "ctrl+t" }
+  }
+};
+
+  function update() {
+    const config = { keys: {}, apps: Object.create(null) };
+    let issue = '';
+    for (const section of profiles.children) {
+      const app = section.querySelector('.line input');
+      const keys = Object.create(null);
+      if (app) {
+        const name = app.value.trim();
+        if (!name || name in config.apps) issue = 'Give each profile a unique app ID.';
+        config.apps[name] = keys;
+      } else config.keys = keys;
+      for (const row of section.querySelector('.rows').children) {
+        const [source, action] = Array.from(row.querySelectorAll('input'), el => el.value.trim());
+        if (!source || !action || source in keys) issue = 'Fill in both fields and use each input once per profile.';
+        keys[source] = action;
+      }
+    }
+    message.textContent = issue;
+    get('save').disabled = !!issue;
+    preview.textContent = issue ? '' : JSON.stringify(config, null, 2);
+  }
+
+  function addProfile(app, keys) {
+    const section = get('profile').content.firstElementChild.cloneNode(true);
+    const title = section.firstElementChild;
+    if (app === null) title.innerHTML = '<h2>Default bindings</h2>';
+    else {
+      title.firstElementChild.value = app;
+      title.lastElementChild.onclick = () => { section.remove(); update(); };
+    }
+    function addRow(key, value) {
+      const row = get('binding').content.firstElementChild.cloneNode(true);
+      row.children[0].value = key;
+      row.children[1].value = value;
+      row.lastElementChild.onclick = () => { row.remove(); update(); };
+      section.querySelector('.rows').append(row);
+      return row.children[0];
+    }
+    for (const [key, value] of Object.entries(keys)) addRow(key, value);
+    section.lastElementChild.onclick = () => { addRow('', '').focus(); update(); };
+    profiles.append(section);
+    return section;
+  }
+
+  function load(config) {
+    const object = v => v && typeof v === 'object' && !Array.isArray(v);
+    const bindings = v => object(v) && Object.values(v).every(a => typeof a === 'string');
+    if (!object(config) || !bindings(config.keys) || Object.keys(config).some(k => !['keys','apps'].includes(k)) ||
+        ('apps' in config && (!object(config.apps) || !Object.values(config.apps).every(bindings)))) throw Error();
+    profiles.replaceChildren();
+    addProfile(null, config.keys);
+    for (const [app, keys] of Object.entries(config.apps || {})) addProfile(app, keys);
+    update();
+  }
+  profiles.oninput = update;
+  get('add').onclick = () => { addProfile('', {}).querySelector('input').focus(); update(); };
+  get('open').onclick = () => get('file').click();
+  get('file').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try { load(JSON.parse(await file.text())); }
+    catch { message.textContent = 'Cannot open this config. Your current map is unchanged.'; }
+    event.target.value = '';
+  };
+  get('save').onclick = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([preview.textContent + '\n'], {type: 'application/json'}));
+    link.download = 'config.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  load(starter);
+</script>
+</html>

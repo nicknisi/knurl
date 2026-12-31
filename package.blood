@@ -1,0 +1,14 @@
+Package {
+    name: "au05"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "au05.main"
+    ffi: Ffi {
+        symbols: ["au_*"]
+        macos: Link {
+            c_sources: ["native/mac.m"]
+            frameworks: ["IOKit", "AppKit", "CoreAudio", "CoreGraphics"]
+        }
+        linux: Link { c_sources: ["native/linux.c"] }
+    }
+}

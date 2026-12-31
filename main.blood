@@ -1,0 +1,165 @@
+namespace au05
+
+priv extern service Native {
+    fn start(monitor: bool) -> bool = "au_start"
+    fn next() -> i32 = "au_next"
+    fn send(event: i32) -> bool = "au_send"
+    fn close() = "au_close"
+    @target(os: "macos")
+    fn front(mut name: [u8]) -> u64 = "au_front"
+    @target(os: "macos")
+    fn mic() -> bool = "au_mic"
+}
+
+priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("au05: $message")
+    1
+}
+
+priv fn command(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(args)
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 2000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = result else { return .None }
+    .Some(out.stdout.trim())
+}
+
+priv fn foreground() -> str needs { Native, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let buf = Vec.filled<u8>(1024, 0)
+        let n = Native.front(mut buf)
+        return std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+    } else {
+        if std.sys.Env.var("AU05_APP") is .Some(helper) { return command([helper]) ?? "" }
+        if std.sys.Env.var("WAYLAND_DISPLAY").is_some() { return "" }
+        let pid = command(["xdotool", "getactivewindow", "getwindowpid"]) ?? ""
+        let number = std.num.parse_u64(pid) ?? 0
+        if number == 0 { return "" }
+        let name = std.sys.Fs.read_text("/proc/$number/comm") ?? ""
+        name.trim()
+    }
+}
+
+@derive(std.Json)
+priv struct Source {
+    name: str
+    description: str = ""
+}
+
+priv fn linux_source(json: str) -> str {
+    let sources = std.json.decode<Vec<Source>>(json) ?? []
+    let found = ""
+    for s in sources {
+        let name = std.text.ascii_lower_str(s.name)
+        if name.ends_with(".monitor") || name.starts_with("alsa_output.") { continue }
+        if name.contains("au05") || std.text.ascii_lower_str(s.description).contains("au05") {
+            if found != "" { return "" }
+            found = s.name.clone()
+        }
+    }
+    found
+}
+
+priv fn select_mic() -> bool needs { Native, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        Native.mic()
+    } else {
+        let json = command(["pactl", "--format=json", "list", "sources"]) ?? ""
+        let source = linux_source(json)
+        source != "" && command(["pactl", "set-default-source", source]).is_some()
+    }
+}
+
+priv fn send(events: Vec<i32>) -> bool needs { Native } {
+    for e in events {
+        if !Native.send(e) { return false }
+    }
+    true
+}
+
+priv fn listen(config: Config, table: Vec<str>, monitor: bool) -> u8
+    needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    defer Native.close()
+    if !Native.start(monitor) { return 1 }
+    let state = State {}
+    defer {
+        while !state.held.is_empty() {
+            let id = state.held.keys_view()[0]
+            if !send(release(mut state, id)) { std.sys.Stdio.eprintln("au05: key release failed") }
+        }
+    }
+    std.sys.Stdio.eprintln("Listening to AU05. Ctrl+C to stop.")
+    loop {
+        let event = Native.next()
+        if event == 0 { return 0 }
+        let id = event.unsigned_abs().to_u64()
+        if id >= table.len() { return error("lost input stream; reconnect and restart") }
+        if event < 0 {
+            if monitor { std.sys.Stdio.eprintln("up    ${table[id]}") }
+            if !send(release(mut state, id)) { return error("key release failed") }
+            continue
+        }
+        if state.held.contains(id) { continue }
+        let source = source_name(state, table, id)
+        let app = if monitor || !config.apps.is_empty() { foreground() } else { "" }
+        if monitor {
+            let label = if table[id] == "" { "unmapped USB usage $id" } else { source }
+            let kind = if id >= UP { "turn" } else { "down" }
+            std.sys.Stdio.eprintln("$kind  $label  $app")
+        }
+        let action = resolve(config, app, source)
+        if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("au05: microphone unavailable") }
+        if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
+            std.sys.Stdio.eprintln("au05: command failed: $action")
+        }
+        if !send(press(mut state, id, chord(table, action, true))) { return error("key output failed") }
+    }
+}
+
+priv fn cli(args: Vec<str>) -> u8
+    needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let mode = args.get_cloned(0) ?? "help"
+    if mode == "help" || mode == "--help" || mode == "-h" {
+        std.sys.Stdio.eprintln("usage: au05 run [config.json] | check [config.json] | monitor | mic | app")
+        return 0
+    }
+    if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check") {
+        return error("unexpected arguments; see au05 --help")
+    }
+    if mode == "mic" {
+        if !select_mic() { return error("cannot select a unique AU05 input; check the dongle and audio settings (Linux: pactl)") }
+        return 0
+    }
+    if mode == "app" {
+        let app = foreground()
+        if app == "" { return error("no active app found (Linux: install xdotool or set AU05_APP)") }
+        std.sys.Stdio.write_out("$app\n") catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    let table = names()
+    if mode == "monitor" { return listen(Config { keys: Map.new() }, table, true) }
+    if mode != "run" && mode != "check" { return error("unknown command: $mode; see au05 --help") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let dir = if xdg == "" { "$home/.config" } else { xdg.clone() }
+    let path = args.get_cloned(1) ?? "$dir/au05/config.json"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return error("cannot read $path") }
+        std.Malformed { .. } => { return error("$path: expected UTF-8") }
+    }
+    let config = std.json.decode<Config>(text) catch {
+        std.json.Bad { at, expected, .. } => { return error("$path: expected $expected at byte $at") }
+    }
+    let issue = problem(table, config)
+    if issue != "" { return error("$path: $issue") }
+    if mode == "check" {
+        std.sys.Stdio.eprintln("$path: OK")
+        return 0
+    }
+    listen(config, table, false)
+}
+
+pub fn main() -> u8 {
+    provide { Native, std.sys.Host } { cli(std.os.args()) }
+}

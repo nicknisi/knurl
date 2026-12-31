@@ -1,0 +1,86 @@
+namespace au05
+
+test "a partial app profile overrides one key and inherits the rest" {
+    let cfg = std.json.decode<Config>(r#"{"keys":{"enter":"enter","esc":"none"},"apps":{"term":{"enter":"ctrl+c"}}}"#)?
+    assert problem(names(), cfg) == ""
+    assert resolve(cfg, "term", "enter") == "ctrl+c"
+    assert resolve(cfg, "term", "esc") == "none"
+    assert resolve(cfg, "browser", "enter") == "enter"
+    assert resolve(cfg, "browser", "backspace") == "none"
+}
+
+test "invalid inputs and actions fail before opening the device" {
+    let table = names()
+    let cfg = std.json.decode<Config>(r#"{"keys":{"enter":"mic"},"apps":{"term":{"esc":"exec:"}}}"#)?
+    assert problem(table, cfg).starts_with("term: invalid action")
+    let bad: Option<Config> = try std.json.decode<Config>(r#"{"keys":{},"typo":{}}"#)
+    assert bad.is_none()
+    for arg in ["", "mod", "shift+ctrl+x", "a+b", "ctrl+ctrl", "ctrl+wheelup", "bad", "ctrl+"] {
+        assert chord(table, arg, false).is_empty()
+    }
+    let portable: Vec<u64> = if std.os.macos() { [227, 21] } else { [224, 21] }
+    assert chord(table, "mod+r", true) == portable
+}
+
+test "AU05 voice is an input only and can hold right option" {
+    let table = names()
+    let state = State {}
+    let cfg = std.json.decode<Config>(r#"{"keys":{"voice":"rightalt"}}"#)?
+    assert problem(table, cfg) == ""
+    assert chord(table, "voice", true).is_empty()
+    assert chord(table, "ctrl+voice", false).is_empty()
+    assert source_name(state, table, 1) == "voice"
+    let action = resolve(cfg, "", "voice")
+    assert press(mut state, 1, chord(table, action, true)) == [230]
+    assert release(mut state, 1) == [-230]
+}
+
+test "the Hex voice binding holds Fn until the AU05 releases it" {
+    let table = names()
+    let state = State {}
+    let cfg = std.json.decode<Config>(r#"{"keys":{"voice":"fn"}}"#)?
+    assert problem(table, cfg) == ""
+    let action = resolve(cfg, "", source_name(state, table, 1))
+    let keys = chord(table, action, true)
+    assert press(mut state, 1, keys) == [232]
+    assert press(mut state, 1, keys).is_empty()
+    assert release(mut state, 1) == [-232]
+    assert chord(table, "fn", false).is_empty()
+}
+
+test "a held voice shortcut releases exactly once across a focus change" {
+    let table = names()
+    let s = State {}
+    assert press(mut s, 227, []).is_empty()
+    assert source_name(s, table, 11) == "meta+h"
+    assert press(mut s, 11, chord(table, "rightalt", true)) == [230]
+    assert press(mut s, 11, [4]).is_empty()
+    assert release(mut s, 227).is_empty()
+    assert release(mut s, 11) == [-230]
+    assert release(mut s, 11).is_empty()
+    assert s.held.is_empty()
+}
+
+test "two held shortcuts share and then release their modifier" {
+    let state = State {}
+    assert press(mut state, 40, [224, 4]) == [224, 4]
+    assert press(mut state, 41, [224, 5]) == [5]
+    assert release(mut state, 40) == [-4]
+    assert release(mut state, 41) == [-5, -224]
+}
+
+test "each wheel detent taps a complete chord or scrolls once" {
+    let state = State {}
+    for i in 0..2 {
+        assert press(mut state, UP, [225, 43]) == [225, 43, -43, -225]
+        assert press(mut state, DOWN, [UP]) == [256]
+        assert state.held.is_empty()
+    }
+}
+
+test "Linux audio excludes monitor sources and refuses ambiguous matches" {
+    assert linux_source(r#"[{"name":"AU05.monitor"},{"name":"alsa_input.usb","description":"AU05"}]"#) == "alsa_input.usb"
+    assert linux_source(r#"[{"name":"usb_au05"},{"name":"USB_AU05_2"}]"#) == ""
+    assert linux_source(r#"[{"name":"unrelated"}]"#) == ""
+    assert linux_source("not JSON") == ""
+}
