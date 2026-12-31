@@ -234,29 +234,156 @@ priv fn control(lights: Map<str, Light>, parts: Vec<str>) -> Map<str, Reading> n
     result
 }
 
-priv fn lights_cli(args: Vec<str>) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    let custom = args.len() >= 3 && args[1] == "--config"
-    let start: u64 = if custom { 3 } else { 1 }
-    let words = std.text.join(args.slice(start, args.len()), ":").split(":")
-    if words.len() == 1 && words[0] == "discover" {
-        let lights = discover_lights(discovery_lines())
-        std.sys.Stdio.write_out("${std.json.encode(lights)}\n") catch { std.sys.IoError { .. } => { return 1 } }
-        if lights.is_empty() { return error("no Key Lights found; check Wi-Fi, Bonjour or Avahi") }
-        return 0
-    }
-    let parts: Vec<str> = if start == args.len() { ["all", "status"] } else { words }
-    if !light_action(parts) {
-        return error("usage: knurl lights [--config FILE] [discover | NAME|all status|on|off|toggle|brightness 1..100|temperature 2900..7000]")
-    }
-    let path = if custom { args[2].clone() } else { config_path() }
-    let .Some(devices) = read_config(path, names()) else { return 1 }
-    let readings = control(devices.lights, parts)
-    if readings.is_empty() { return error("no matching configured lights; use knurl lights discover") }
-    std.sys.Stdio.write_out("${std.json.encode(readings)}\n") catch { std.sys.IoError { .. } => { return 1 } }
+priv const LIGHTS_HELP: str = r#"Usage: knurl lights [--config FILE] [NAME | all] [COMMAND]
+
+Omit NAME to control all lights. On first use, review the lights found on
+your network and confirm once to remember them. No setup file required.
+
+  knurl lights                    Show status (also: knurl lights status)
+  knurl lights toggle             Turn all on if any are off, otherwise off
+  knurl lights on                 Turn all lights on
+  knurl lights left off           Turn off one light
+  knurl lights brightness 60      Set brightness (1 to 100 percent)
+  knurl lights temperature 4500   Set color temperature (2900 to 7000 K)
+  knurl lights discover           Print private discovery JSON without saving
+
+Piped output is JSON. Run knurl lights in a terminal before scripting changes.
+"#
+
+priv fn light_command(command: str) -> Vec<str> {
+    if command == "" || command == "all" { return ["all", "status"] }
+    let parts = command.split(":")
+    if light_action(parts) { return parts }
+    let group = "all:$command".split(":")
+    if light_action(group) { return group }
+    []
+}
+
+priv fn show_lights(readings: Map<str, Reading>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let terminal = std.sys.Stdio.is_tty(1)
+    let result: u8 = 0
+    if !terminal { std.sys.Stdio.write_out("${std.json.encode(readings)}\n")? }
     for name in readings.keys_view() {
-        if readings.get_view(name) is .Some(r) {
-            if r.status != "ok" { return 1 }
+        let .Some(r) = readings.get_view(name) else { continue }
+        if r.status != "ok" {
+            result = 1
+            if terminal { std.sys.Stdio.write_out("  $name\t${r.status}\n")? }
+        } else if terminal {
+            let state = if r.on { "ON" } else { "OFF" }
+            std.sys.Stdio.write_out("  $name\t$state\t${r.brightness}%\t${r.kelvin} K\n")?
         }
     }
-    0
+    result
+}
+
+priv fn lights_cli(args: Vec<str>) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let custom = args.len() >= 2 && args[1] == "--config"
+    if custom && (args.len() < 3 || args[2] == "") { return error("--config requires a file path") }
+    let start: u64 = if custom { 3 } else { 1 }
+    let command = std.text.join(args.slice(start, args.len()), ":")
+    let path = if custom { args[2].clone() } else { config_path() }
+    run_lights(command, path) catch {
+        std.sys.IoError { kind, path: file } => config_io_error(file, kind)
+        std.Malformed { .. } => error("$path: expected UTF-8")
+        std.json.Bad { .. } => error("$path: invalid JSON; no changes made")
+    }
+}
+
+priv fn run_lights(command: str, path: str) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if command == "--help" || command == "-h" || command == "help" {
+        std.sys.Stdio.write_out(LIGHTS_HELP)?
+        return 0
+    }
+    let none = "no Key Lights found; check Wi-Fi and Bonjour or Avahi"
+    if command == "discover" {
+        let found = discover_lights(discovery_lines())
+        std.sys.Stdio.write_out("${std.json.encode(found)}\n")?
+        if found.is_empty() { return error(none) }
+        return 0
+    }
+    let parts = light_command(command)
+    if parts.is_empty() {
+        return error("expected status, on, off, toggle, brightness 1..100 or temperature 2900..7000; see knurl lights --help")
+    }
+    // A dangling dotfile symlink is not a missing profile. Don't replace it.
+    let original: Option<str> = if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_text(path)?) } else { .None }
+    let .Some(devices) = parse_config(path, original.clone() ?? "{}", names(), true) else { return 1 }
+    let setup = devices.lights.is_empty()
+    let interactive = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let status = parts[1] == "status"
+    if setup {
+        if !interactive && !status { return error("no saved lights in $path; run knurl lights in a terminal first") }
+        devices.lights = discover_lights(discovery_lines())
+        if devices.lights.is_empty() { return error(none) }
+    }
+    if parts[0] != "all" && !devices.lights.contains(parts[0]) {
+        let aliases = std.text.join(devices.lights.keys_view().to_vec(), ", ")
+        return error("unknown light '${parts[0]}'; available: $aliases")
+    }
+    if setup && interactive {
+        let count = devices.lights.len()
+        let noun = if count == 1 { "Key Light" } else { "Key Lights" }
+        std.sys.Stdio.write_out("Found $count Elgato $noun:\n")?
+        let code = show_lights(control(devices.lights, ["all", "status"]))?
+        let question = if status { "Remember these lights? [Y/n] " } else {
+            "Remember these lights and run '${std.text.join(parts, " ")}'? [y/N] "
+        }
+        std.sys.Stdio.write_out(question)?
+        let answer = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut answer, 64)?
+        let yes = std.text.ascii_lower_str(answer.to_str()?.trim())
+        if n == 0 || (yes != "y" && yes != "yes" && !(status && yes == "")) {
+            if status { return code }
+            return error("cancelled; no lights changed")
+        }
+        remember_lights(path, original, devices.lights)?
+        std.sys.Stdio.write_out("Saved to $path\n")?
+        if status { return code }
+    }
+    show_lights(control(devices.lights, parts))?
+}
+
+priv fn remember_lights(path: str, original: Option<str>, lights: Map<str, Light>) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad } {
+    let raw = original.clone() ?? "{}"
+    let root = std.json.decode<Map<str, std.json.Value>>(raw)?
+    // Legacy flat keypad profiles need a device key once there is a second device.
+    if !root.is_empty() && !root.contains("au05") && !root.contains("mx4") && !root.contains("lights") {
+        root.clear()
+        root.insert("au05", std.json.decode<std.json.Value>(raw)?)
+    }
+    root.insert("lights", std.json.decode<std.json.Value>(std.json.encode(lights))?)
+    let text = std.json.format_pretty(std.json.encode(root))?
+    let target = if original.is_some() { std.sys.Fs.resolve(path)? } else { path.clone() }
+    if original.is_none() {
+        let parent = std.path.parent(target) ?? ""
+        if parent != "" && !std.sys.Fs.exists(parent)? {
+            let base = std.path.parent(parent) ?? ""
+            if base != "" { std.sys.Fs.make_dir_all(base)? }
+            std.sys.Fs.create_dir_mode(parent, 448)?
+        }
+    }
+    let temp = std.sys.AtomicFile.create(target, 384)?
+    temp.write_all("$text\n") catch { std.sys.IoError { kind, path: file } => {
+        temp.abort()
+        fail std.sys.IoError { kind, path: file }
+    } }
+    if original.is_some() {
+        let current: Option<str> = try std.sys.Fs.read_text(target)
+        if current != original {
+            temp.abort()
+            fail std.sys.IoError { kind: .Exists, path: path.clone() }
+        }
+        temp.commit()?
+    } else {
+        // Publish without clobbering a config created while the prompt was open.
+        std.sys.Fs.link_os(temp.temp_path(), std.path.OsPath.from_str(target)) catch {
+            std.sys.IoError { kind, .. } => {
+                temp.abort()
+                fail std.sys.IoError { kind, path: path.clone() }
+            }
+        }
+        temp.abort()
+    }
 }

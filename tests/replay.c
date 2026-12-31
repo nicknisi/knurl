@@ -41,7 +41,12 @@ uint64_t kn_front(uint8_t *out, size_t cap) {
     return 4;
 }
 bool kn_mic(void) { assert(0); return false; }
-uint64_t kn_discover(uint8_t *buf, size_t n) { (void)buf; (void)n; assert(0); return 0; }
+uint64_t kn_discover(uint8_t *buf, size_t n) {
+    const char hosts[] = "left.local;9123\nright.local;9123\n";
+    assert(n >= sizeof(hosts));
+    memcpy(buf, hosts, sizeof(hosts));
+    return sizeof(hosts) - 1;
+}
 #endif
 
 // Use nonstandard feature indexes to catch assumptions about firmware order.

@@ -155,20 +155,25 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 
 ### Elgato Key Lights
 
-Connect already provisioned Key Lights to the same local network as your computer. In the editor choose **Lights > Find lights**, then **Save**. Discovery merges by serial, keeping aliases and lights that are temporarily absent. Select **All lights** or one light. **Refresh** reads current settings. Power, brightness and temperature buttons act immediately; **Forget** only removes the light from the configuration when you save.
+Connect provisioned Key Lights to the same local network as your computer. **Run `knurl lights` or go straight to `knurl lights toggle`.** When no lights are saved, Knurl shows the lights it found and asks once. Confirm to save them privately alongside existing bindings. For a first command that changes a light, type `y` to save and perform the command. Declining leaves both the config and the lights unchanged.
+
+Omit the name to target all saved lights. Once configured, Knurl never substitutes newly discovered lights for offline ones. To add more, use **Lights > Find lights** in the editor, then **Save**. Discovery merges by serial, keeping aliases and lights that are temporarily absent. **Refresh** reads current settings. Power and level controls act immediately; **Forget** removes the light from the configuration when you save.
 
 ```sh
-knurl lights discover                    # private JSON map, no writes
-knurl lights                             # status of configured lights
+knurl lights                             # status and first-run setup
+knurl lights toggle                      # all on if any reachable light is off
+knurl lights on
+knurl lights brightness 60               # 1 to 100 percent
+knurl lights temperature 4500             # 2900 to 7000 Kelvin
 knurl lights left on
-knurl lights right brightness 60         # 1 to 100 percent
-knurl lights all temperature 4500        # 2900 to 7000 Kelvin
-knurl lights all toggle                  # all on if any reachable light is off
-knurl lights all off
+knurl lights right brightness 60
+knurl lights all off                     # same as knurl lights off
+knurl lights --help
+knurl lights discover                    # private JSON map, no writes
 knurl lights --config /path/to/config.json left status
 ```
 
-For manual setup, put the JSON returned by `discover` under the top-level `lights` key. Example with fictitious values:
+Terminal output shows power, brightness and Kelvin. Redirected output stays JSON. Scripts never prompt, save new devices or control unconfirmed lights. Run `knurl lights` once in a terminal before scripting changes. `discover` always prints JSON without saving. For manual setup, put its output under the top-level `lights` key. Example with fictitious values:
 
 ```json
 {
@@ -205,7 +210,7 @@ Handle `/dev/uinput` separately under local permissions policy. Anyone with writ
 
 ## Development
 
-`make test` builds both binaries and runs Blood checks, lint, native event tests, isolated login tests and a simulated HID++ session covering feature discovery, button holds, gestures, high-resolution scrolling, device loss, reconnection and restore. No physical input or startup settings are changed by the tests.
+`make test` requires Python 3 for the terminal tests. It builds both binaries and runs Blood checks, lint, native event tests, isolated login and light setup tests, and a simulated HID++ session covering feature discovery, button holds, gestures, high-resolution scrolling, device loss, reconnection and restore. No physical input or startup settings are changed by the tests.
 
 ### Releases
 

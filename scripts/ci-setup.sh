@@ -25,7 +25,7 @@ if [ -n "${wgpu:-}" ]; then
     test -f /.dockerenv || { echo "Use a disposable Debian container on Linux" >&2; exit 1; }
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y --no-install-recommends clang make git ca-certificates curl unzip \
+    apt-get install -y --no-install-recommends clang make git ca-certificates curl unzip python3 \
         libdigest-sha-perl libc6-dev linux-libc-dev pkg-config libwayland-dev libxcb1-dev \
         libxkbcommon-dev libxkbcommon-x11-dev libfreetype6-dev libharfbuzz-dev \
         libfontconfig1-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core \

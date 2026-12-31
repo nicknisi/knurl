@@ -130,22 +130,37 @@ priv fn drain(mut state: State, mouse: bool) needs { Native, std.sys.Stdio } {
     }
 }
 
+priv fn config_io_error(path: str, kind: std.sys.IoKind) -> u8 needs { std.sys.Stdio } {
+    match kind {
+        .NotFound => error("$path: file or link target not found")
+        .Denied | .NotPermitted => error("$path: permission denied")
+        .NotDir | .IsDir => error("$path: expected a configuration file, not a directory")
+        .Exists => error("$path: file changed during setup; retry")
+        _ => error("$path: configuration I/O failed; check the path and permissions")
+    }
+}
+
 priv fn read_config(path: str, table: Vec<str>) -> Option<Devices> needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => { error("cannot read $path"); return .None }
+        std.sys.IoError { kind, .. } => { config_io_error(path, kind); return .None }
         std.Malformed { .. } => { error("$path: expected UTF-8"); return .None }
     }
+    parse_config(path, text, table)
+}
+
+priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = false) -> Option<Devices>
+    needs { std.sys.Stdio } {
     let devices = std.json.decode<Devices>(text) catch {
         std.json.Bad { at, expected, .. } => {
             // A pre-Knurl keypad file is still usable without migration.
             let legacy: Option<Config> = try std.json.decode<Config>(text)
-            if legacy.is_none() { error("$path: expected $expected at byte $at"); return .None }
+            if legacy.is_none() { error("$path: invalid configuration; expected $expected at byte $at"); return .None }
             Devices { au05: legacy, mx4: .None }
         }
     }
     let issue = light_problem(devices.lights)
     if issue != "" { error("$path: $issue"); return .None }
-    if devices.au05.is_none() && devices.mx4.is_none() && devices.lights.is_empty() {
+    if !allow_empty && devices.au05.is_none() && devices.mx4.is_none() && devices.lights.is_empty() {
         error("$path: expected au05, mx4 or lights")
         return .None
     }
@@ -242,7 +257,7 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     if mode == "help" || mode == "--help" || mode == "-h" {
-        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | lights [discover|NAME COMMAND]")
+        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | lights [--help | discover | [NAME] COMMAND]")
         return 0
     }
     if mode == "lights" { return lights_cli(args) }

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+root=$PWD
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 cp ./*.blood native/*.h tests/replay.c native/job.c "$d"
@@ -24,3 +25,4 @@ printf '#!/bin/sh\necho test\n' > active
 chmod +x active
 blood build --release --opt z
 KNURL_APP="$d/active" ./knurl run test.json
+python3 "$root/tests/first-run.py"
