@@ -6,10 +6,10 @@ A small peripheral manager for macOS and Linux, written in [Blood](https://blood
 
 ## Quick start
 
-Install the CLI and native editor with Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-formulae/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/formulae/knurl` first.
+Install the CLI and native editor with Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-tap/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/tap/knurl` first.
 
 ```sh
-brew install nicknisi/formulae/knurl
+brew install nicknisi/tap/knurl
 knurl --version
 knurl-gui
 ```
@@ -24,7 +24,7 @@ Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [r
 
 For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized. Linux builds target glibc (2.34+ for the CLI, 2.38+ for the editor). The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
 
-Use `knurl-gui` to create a config, or put a copy of the [starter profile](example.json) at `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). Check [permissions](#permissions), then run `knurl check` and `knurl run`. Use `brew upgrade nicknisi/formulae/knurl` or `mise upgrade github:nicknisi/knurl` to update. Restart the manager after upgrading. If you opted into [login startup](#start-at-login), rerun `knurl login on` after upgrades because the installed binary path may have changed.
+Use `knurl-gui` to create a config, or put a copy of the [starter profile](example.json) at `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). Check [permissions](#permissions), then run `knurl check` and `knurl run`. Use `brew upgrade nicknisi/tap/knurl` or `mise upgrade github:nicknisi/knurl` to update. Restart the manager after upgrading. If you opted into [login startup](#start-at-login), rerun `knurl login on` after upgrades because the installed binary path may have changed.
 
 ### Build from source
 
@@ -211,7 +211,7 @@ Handle `/dev/uinput` separately under local permissions policy. Anyone with writ
 
 Use Conventional Commits on `main`: `fix:` for a patch, `feat:` for a minor, and `!` or a `BREAKING CHANGE:` footer for a breaking change. Before 1.0, breaking changes bump the minor version. Release Please maintains one release PR for both binaries, the changelog, `version.txt` and the release manifest. Review and merge it to release. No manual version bump or tag is required.
 
-CI runs the build, tests and archive checks on all three targets. Only a push to `main` or a manual run on `main` can run Release Please. Enable **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests** for the built-in token. The workflow doesn't auto-approve or merge PRs. The release stays a draft until the tested SHA matches the release commit and all archives and `SHA256SUMS` have uploaded. If publication is interrupted, check the draft target against that run's SHA and restore any missing assets from that run before publishing. The [Homebrew tap](https://github.com/nicknisi/homebrew-formulae) checks published releases separately.
+CI runs the build, tests and archive checks on all three targets. Only a push to `main` or a manual run on `main` can run Release Please. Enable **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests** for the built-in token. The workflow doesn't auto-approve or merge PRs. The release stays a draft until the tested SHA matches the release commit and all archives and `SHA256SUMS` have uploaded. If publication is interrupted, check the draft target against that run's SHA and restore any missing assets from that run before publishing. The [Homebrew tap](https://github.com/nicknisi/homebrew-tap) checks published releases separately.
 
 [main.blood](main.blood) dispatches events to [shared mapping logic](mapping.blood). The MX protocol and settings are in [mouse.blood](mouse.blood); [native/](native/) handles platform I/O. To add a device, give it a JSON section and GUI descriptor, match its specific interfaces, translate reports to a separate input ID range, and test release-on-disconnect. New device support requires code, not a downloaded plugin.
 
