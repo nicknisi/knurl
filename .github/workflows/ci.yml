@@ -1,0 +1,82 @@
+name: CI and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, test and package
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker run --rm -v "$PWD:/src" -w /src debian:trixie-slim sh scripts/ci.sh
+          else
+            sh scripts/ci.sh
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: knurl-${{ matrix.runner }}
+          path: dist/knurl-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency: knurl-release
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: knurl-*
+          merge-multiple: true
+          path: dist
+      - name: Check archives and skip superseded commits
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum knurl-{darwin-arm64,linux-arm64,linux-x86_64}.tar.gz > SHA256SUMS
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: rp
+        if: steps.check.outputs.current == 'true'
+        with:
+          config-file: .release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: Publish the tested commit only after all uploads succeed
+        if: steps.rp.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+          RELEASE_SHA: ${{ steps.rp.outputs.sha }}
+        run: |
+          test "$TAG" = "v$(<version.txt)"
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS
+          gh release edit "$TAG" --draft=false --latest
