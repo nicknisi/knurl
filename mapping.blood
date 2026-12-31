@@ -19,6 +19,7 @@ priv struct Config {
 priv struct Devices {
     au05: Option<Config>
     mx4: Option<Config>
+    lights: Map<str, Light> = Map.new()
 }
 
 // USB keyboard usage IDs. The two synthetic wheel codes are momentary.
@@ -87,19 +88,25 @@ priv fn chord(table: Vec<str>, spec: str, output: bool) -> Vec<u64> {
     result
 }
 
-priv fn validate(table: Vec<str>, bindings: Map<str, str>, mouse: bool) -> str {
+priv fn validate(table: Vec<str>, bindings: Map<str, str>, mouse: bool, lights: Map<str, Light>) -> str {
     for source in bindings.keys_view() {
         let valid = if mouse { MX_KEYS.contains(source) } else { !chord(table, source, false).is_empty() }
         if !valid { return "invalid input: '$source'" }
         let action = bindings.lookup(source) ?? ""
         if action == "mic" || action == "none" { continue }
+        if action.starts_with("light:") {
+            let parts = action[6..].clone().split(":")
+            if !light_action(parts) || parts[1] == "status" { return "invalid light action: $action" }
+            if lights.is_empty() || (parts[0] != "all" && !lights.contains(parts[0])) { return "unknown light: ${parts[0]}" }
+            continue
+        }
         if action.starts_with("exec:") && action.len() > 5 && !action.contains("\0") { continue }
         if chord(table, action, true).is_empty() { return "invalid action for $source: '$action'" }
     }
     ""
 }
 
-priv fn problem(table: Vec<str>, config: Config, mouse: bool = false) -> str {
+priv fn problem(table: Vec<str>, config: Config, mouse: bool = false, lights: Map<str, Light> = Map.new()) -> str {
     if !mouse && (config.dpi.is_some() || config.haptics.is_some() || config.smartshift.is_some()
         || config.wheel_mode.is_some() || config.hi_res.is_some()
         || config.invert_wheel.is_some() || config.invert_thumb.is_some()) {
@@ -117,12 +124,12 @@ priv fn problem(table: Vec<str>, config: Config, mouse: bool = false) -> str {
     if config.wheel_mode is .Some(mode) {
         if mode != "ratchet" && mode != "free" { return "wheel_mode: use ratchet or free" }
     }
-    let base = validate(table, config.keys, mouse)
+    let base = validate(table, config.keys, mouse, lights)
     if base != "" { return base }
     for app in config.apps.keys_view() {
         if app.trim().is_empty() { return "empty app name" }
         let .Some(bindings) = config.apps.get_view(app) else { continue }
-        let err = validate(table, bindings, mouse)
+        let err = validate(table, bindings, mouse, lights)
         if err != "" { return "$app: $err" }
     }
     ""

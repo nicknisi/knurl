@@ -1,0 +1,262 @@
+namespace knurl
+
+// Store a Bonjour name rather than a DHCP lease. Check identity before every write.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Light {
+    host: str
+    serial: str
+    port: u64 = 9123
+}
+
+@derive(std.Json)
+priv struct Accessory {
+    productName: str
+    serialNumber: str
+    displayName: str = ""
+    features: Vec<str>
+}
+
+@derive(std.Json, Copy)
+priv struct Lamp { on: u64, brightness: u64, temperature: u64 }
+@derive(std.Json)
+priv struct Panel { numberOfLights: u64, lights: Vec<Lamp> }
+
+@derive(std.Json)
+priv struct Reading {
+    status: str
+    on: bool = false
+    brightness: u64 = 0
+    kelvin: u64 = 0
+}
+
+priv fn label(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 || s.starts_with("-") || s.ends_with("-") { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_alnum(s.byte(i)) && s.byte(i) != 45 { return false }
+    }
+    true
+}
+
+priv fn valid_host(host: str) -> bool {
+    host.ends_with(".local") && label(host[0..host.len() - 6])
+}
+
+priv fn light_problem(lights: Map<str, Light>) -> str {
+    if lights.len() > 8 { return "configure at most eight lights" }
+    let seen = Set.new<str>()
+    for name in lights.keys_view() {
+        if !label(name) || name == "all" || name == "discover" { return "invalid light name: $name" }
+        let .Some(lamp) = lights.lookup(name) else { continue }
+        if !valid_host(lamp.host) || lamp.port == 0 || lamp.port > 65535 || !label(lamp.serial) {
+            return "$name: expected a .local host, valid port and serial"
+        }
+        if !seen.insert(lamp.serial.clone()) { return "$name: duplicate light" }
+    }
+    ""
+}
+
+priv fn discovery_lines() -> str needs { Native, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        let buf = Vec.filled<u8>(4096, 0)
+        let n = Native.discover(mut buf)
+        std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+    } else {
+        let raw = command(["avahi-browse", "-rtp", "_elg._tcp"]) ?? ""
+        let result = ""
+        for line in raw.lines() {
+            let fields = line.split(";")
+            if fields.len() >= 9 && fields[0] == "=" && fields[4] == "_elg._tcp" {
+                result.push("${fields[6]};${fields[8]}\n")
+            }
+        }
+        result
+    }
+}
+
+priv fn endpoints(lines: str) -> Map<str, Light> {
+    let hosts = Map.new<str, Light>()
+    for line in lines.lines() {
+        let pair = line.split(";")
+        if pair.len() != 2 || hosts.len() >= 8 { continue }
+        let host = std.text.ascii_lower_str(pair[0])
+        if host.ends_with(".") { host = host[0..host.len() - 1].clone() }
+        let port = std.num.parse_u64(pair[1]) ?? 0
+        if valid_host(host) && port > 0 && port <= 65535 {
+            hosts.insert("$host:$port", Light { host, port, serial: "" })
+        }
+    }
+    hosts
+}
+
+// Run only on explicit user actions. No shell, proxy, curlrc, redirects, or retries.
+priv fn http(lamp: Light, info: bool, payload: str) -> std.sys.Command {
+    let endpoint = if info { "accessory-info" } else { "lights" }
+    let args: Vec<str> = ["curl", "-q", "--silent", "--fail", "--noproxy", "*", "--globoff",
+        "--connect-timeout", "1.3", "--max-time", "1.7", "--max-filesize", "16384"]
+    if !payload.is_empty() {
+        args.push("-X")
+        args.push("PUT")
+        args.push("-H")
+        args.push("Content-Type: application/json")
+        args.push("--data-binary")
+        args.push(payload.clone())
+    }
+    args.push("http://${lamp.host}:${lamp.port}/elgato/$endpoint")
+    let cmd = std.sys.argv_command(args)
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 2000000000
+    cmd
+}
+
+priv fn batch(cmds: Vec<std.sys.Command>) -> Vec<str> needs { std.sys.Process } {
+    if cmds.is_empty() { return [] }
+    let responses = std.sys.run_batch(cmds, 8) ?? []
+    let values = Vec.filled<str>(cmds.len(), "")
+    for i in 0..responses.len() {
+        if responses[i].status is .Code { code: 0 } { values[i] = responses[i].stdout.clone() }
+    }
+    values
+}
+
+priv fn identify(json: str) -> Option<Accessory> {
+    let info: Option<Accessory> = try std.json.decode<Accessory>(json)
+    let .Some(a) = info else { return .None }
+    if !a.productName.starts_with("Elgato Key Light") || !a.features.contains("lights") ||
+       !label(a.serialNumber) { return .None }
+    .Some(a)
+}
+
+priv fn discover_lights(lines: str) -> Map<str, Light> needs { std.sys.Process } {
+    let hosts = endpoints(lines)
+    let cmds = Vec.new<std.sys.Command>()
+    for host in hosts.keys_view() {
+        if hosts.lookup(host) is .Some(lamp) { cmds.push(http(lamp, true, "")) }
+    }
+    let replies = batch(cmds)
+    let found = Map.new<str, Light>()
+    let seen = Set.new<str>()
+    for i in 0..replies.len() {
+        let .Some(info) = identify(replies[i]) else { continue }
+        if !seen.insert(info.serialNumber.clone()) { continue }
+        let .Some(lamp) = hosts.lookup(hosts.keys_view()[i]) else { continue }
+        lamp.serial = info.serialNumber.clone()
+        let hint = std.text.ascii_lower_str("${info.displayName} ${lamp.host}")
+        let name = if hint.contains("left") { "left" } else if hint.contains("right") { "right" } else { "light" }
+        if found.contains(name) || name == "light" { name = "$name-${i + 1}" }
+        found.insert(name, lamp)
+    }
+    found
+}
+
+priv fn reading(json: str) -> Reading {
+    let failure = Reading { status: if json == "" { "offline" } else { "invalid response" } }
+    let result: Option<Panel> = try std.json.decode<Panel>(json)
+    let .Some(panel) = result else { return failure }
+    if panel.numberOfLights != 1 || panel.lights.len() != 1 { return failure }
+    let item = panel.lights[0]
+    if item.on > 1 || item.brightness > 100 || item.temperature < 143 || item.temperature > 344 { return failure }
+    Reading { status: "ok", on: item.on == 1, brightness: item.brightness,
+        kelvin: (1000000 + item.temperature / 2) / item.temperature }
+}
+
+priv fn light_action(parts: Vec<str>) -> bool {
+    if parts.len() < 2 || !label(parts[0]) || parts[0] == "discover" { return false }
+    if parts.len() == 2 {
+        return "status on off toggle".split(" ").contains(parts[1])
+    }
+    if parts.len() != 3 { return false }
+    let number = std.num.parse_u64(parts[2]) ?? 0
+    if parts[1] == "brightness" { return number >= 1 && number <= 100 }
+    parts[1] == "temperature" && number >= 2900 && number <= 7000
+}
+
+priv fn payload(parts: Vec<str>, turn_on: bool) -> str {
+    let n = if parts.len() == 3 { std.num.parse_u64(parts[2]) ?? 0 } else { 0 }
+    let field = match parts[1] {
+        "brightness" => "\"brightness\":$n"
+        "temperature" => {
+            let mired = std.num.clamp((1000000 + n / 2) / n, 143, 344)
+            "\"temperature\":$mired"
+        }
+        _ => if turn_on { "\"on\":1" } else { "\"on\":0" }
+    }
+    "{\"numberOfLights\":1,\"lights\":[{$field}]}"
+}
+
+priv fn control(lights: Map<str, Light>, parts: Vec<str>) -> Map<str, Reading> needs { std.sys.Process } {
+    let result = Map.new<str, Reading>()
+    let names = Vec.new<str>()
+    let targets = Vec.new<Light>()
+    let cmds = Vec.new<std.sys.Command>()
+    for name in lights.keys_view() {
+        if parts[0] != "all" && parts[0] != name { continue }
+        let .Some(lamp) = lights.lookup(name) else { continue }
+        names.push(name.clone())
+        cmds.push(http(lamp, true, ""))
+        targets.push(lamp)
+    }
+    let identities = batch(cmds)
+    cmds.clear()
+    let ready = Vec.new<u64>()
+    for i in 0..names.len() {
+        let .Some(info) = identify(identities[i]) else {
+            result.insert(names[i].clone(), Reading { status: if identities[i] == "" { "offline" } else { "not a Key Light" } })
+            continue
+        }
+        if info.serialNumber != targets[i].serial {
+            result.insert(names[i].clone(), Reading { status: "different light" })
+            continue
+        }
+        ready.push(i)
+    }
+    let toggle = parts[1] == "toggle"
+    let turn_on = parts[1] == "on"
+    if toggle {
+        for i in ready { cmds.push(http(targets[i], false, "")) }
+        let states = batch(cmds)
+        cmds.clear()
+        let online = Vec.new<u64>()
+        for j in 0..ready.len() {
+            let r = reading(states[j])
+            if r.status != "ok" { result.insert(names[ready[j]].clone(), r); continue }
+            online.push(ready[j])
+            if !r.on { turn_on = true }
+        }
+        ready = move online
+    }
+    let body = if parts[1] == "status" { "" } else { payload(parts, turn_on) }
+    for i in ready { cmds.push(http(targets[i], false, body)) }
+    let replies = batch(cmds)
+    for j in 0..ready.len() {
+        result.insert(names[ready[j]].clone(), reading(replies[j]))
+    }
+    result
+}
+
+priv fn lights_cli(args: Vec<str>) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let custom = args.len() >= 3 && args[1] == "--config"
+    let start: u64 = if custom { 3 } else { 1 }
+    let words = std.text.join(args.slice(start, args.len()), ":").split(":")
+    if words.len() == 1 && words[0] == "discover" {
+        let lights = discover_lights(discovery_lines())
+        std.sys.Stdio.write_out("${std.json.encode(lights)}\n") catch { std.sys.IoError { .. } => { return 1 } }
+        if lights.is_empty() { return error("no Key Lights found; check Wi-Fi, Bonjour or Avahi") }
+        return 0
+    }
+    let parts: Vec<str> = if start == args.len() { ["all", "status"] } else { words }
+    if !light_action(parts) {
+        return error("usage: knurl lights [--config FILE] [discover | NAME|all status|on|off|toggle|brightness 1..100|temperature 2900..7000]")
+    }
+    let path = if custom { args[2].clone() } else { config_path() }
+    let .Some(devices) = read_config(path, names()) else { return 1 }
+    let readings = control(devices.lights, parts)
+    if readings.is_empty() { return error("no matching configured lights; use knurl lights discover") }
+    std.sys.Stdio.write_out("${std.json.encode(readings)}\n") catch { std.sys.IoError { .. } => { return 1 } }
+    for name in readings.keys_view() {
+        if readings.get_view(name) is .Some(r) {
+            if r.status != "ok" { return 1 }
+        }
+    }
+    0
+}

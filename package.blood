@@ -5,8 +5,9 @@ Package {
     entry: "knurl.main"
     ffi: Ffi {
         symbols: ["kn_*"]
+        common: Link { c_sources: ["native/job.c"] }
         macos: Link {
-            c_sources: ["native/mac.m"]
+            c_sources: ["native/mac.m", "native/bonjour.c"]
             frameworks: ["IOKit", "AppKit", "CoreAudio", "CoreGraphics"]
         }
         linux: Link { c_sources: ["native/linux.c"] }

@@ -42,6 +42,8 @@ priv fn setting_ok(i: u64, value: str) -> bool {
 }
 
 priv fn problem(cfg: Config) -> str {
+    let issue = check_lights(cfg.lights)
+    if issue != "" { return issue }
     for i in 0..DEVICES.len() {
         let names = Set.new<str>()
         let dev = DEVICES[i]
@@ -60,7 +62,9 @@ priv fn problem(cfg: Config) -> str {
                 let at = "$dev / $name / row ${k + 1}"
                 if !valid { return "$at: invalid input" }
                 if !inputs.insert(row.input.clone()) { return "$at: duplicate input" }
-                if !action_ok(row.action) { return "$at: invalid action" }
+                if row.action.starts_with("light:") {
+                    if !valid_light_action(row.action, cfg.lights) { return "$at: invalid light action" }
+                } else if !action_ok(row.action) { return "$at: invalid action" }
             }
         }
     }

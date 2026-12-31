@@ -6,6 +6,8 @@ priv struct Editor {
     cfg: Config = Config {}
     device: u64 = 0
     hardware: bool = false
+    lighting: bool = false
+    panel: Panel = Panel {}
     locked: bool = false
     dirty: bool = false
     error: bool = false
@@ -16,6 +18,13 @@ priv struct Editor {
 priv enum Msg {
     Select { device: u64, hardware: bool = false }
     Open { index: u64 }
+    ShowLights
+    Request { command: str }
+    Poll
+    Target { name: str }
+    Brightness { value: str }
+    Kelvin { value: str }
+    Forget
     AddApp
     DropApp
     Rename { value: str }
@@ -32,7 +41,7 @@ priv fn config_path() -> str needs { std.sys.Env } {
     let args = std.os.args()
     if !args.is_empty() { return args[0].clone() }
     let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    if xdg != "" { return std.path.join(xdg, "knurl/config.json") }
+    if xdg.starts_with("/") { return std.path.join(xdg, "knurl/config.json") }
     let home = std.sys.Env.var("HOME") ?? ""
     if home == "" { return "" }
     std.path.join(home, ".config/knurl/config.json")
@@ -60,7 +69,7 @@ priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoErro
         let why = problem(s.cfg)
         if why != "" { fail Invalid { why } }
         for k in s.cfg.root.keys_view() {
-            if !DEVICES.contains(k) { fail Invalid { why: "Unsupported device: $k" } }
+            if k != "lights" && !DEVICES.contains(k) { fail Invalid { why: "Unsupported device: $k" } }
         }
         for i in 0..DEVICES.len() {
             for k in s.cfg.devices[i].fields.keys_view() {
@@ -70,6 +79,9 @@ priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoErro
             }
         }
         if !s.cfg.root.contains("au05") && s.cfg.root.contains("mx4") { s.device = 1 }
+        if !s.cfg.root.contains("au05") && !s.cfg.root.contains("mx4") && !s.cfg.lights.is_empty() {
+            s.lighting = true
+        }
     } else { s.status = "New configuration" }
 }
 
@@ -111,7 +123,18 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     let d = s.device
     let p = s.cfg.devices[d].selected
     match move msg {
-        .Select { device, hardware } => { s.device = device; s.hardware = hardware; return }
+        .Select { device, hardware } => { s.device = device; s.hardware = hardware; s.lighting = false; return }
+        .ShowLights => { s.lighting = true; return }
+        .Target { name } => { choose_light(mut s.panel, name); return }
+        .Brightness { value } => { s.panel.brightness = move value; return }
+        .Kelvin { value } => { s.panel.kelvin = move value; return }
+        .Forget => {
+            if s.panel.target == "all" || s.panel.pending != "" { return }
+            s.cfg.lights.remove(s.panel.target)
+            s.panel.states.remove(s.panel.target)
+            choose_light(mut s.panel, "all")
+        }
+        .Request { .. } | .Poll => return
         .Open { index } => { s.cfg.devices[d].selected = index; return }
         .Validate => {
             let why = problem(s.cfg)

@@ -1,0 +1,209 @@
+namespace knurlgui
+
+priv extern service LightJob {
+    fn start(exe: [u8], path: [u8], action: [u8]) -> bool = "kn_job"
+    fn take(mut out: [u8]) -> i32 = "kn_take"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Light { host: str, serial: str, port: u64 = 9123 }
+
+@derive(std.Json)
+priv struct Reading { status: str, on: bool, brightness: u64, kelvin: u64 }
+
+priv struct Panel {
+    target: str = "all"
+    states: Map<str, Reading> = Map.new()
+    brightness: str = ""
+    kelvin: str = ""
+    pending: str = ""
+    revision: u64 = 0
+}
+
+priv fn valid_label(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 || s.starts_with("-") || s.ends_with("-") { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_alnum(s.byte(i)) && s.byte(i) != 45 { return false }
+    }
+    true
+}
+
+priv fn check_lights(lamps: Map<str, Light>) -> str {
+    if lamps.len() > 8 { return "At most eight lights are supported" }
+    let seen = Set.new<str>()
+    for name in lamps.keys_view() {
+        let .Some(l) = lamps.lookup(name) else { continue }
+        if !valid_label(name) || name == "all" || name == "discover" || !l.host.ends_with(".local") ||
+           !valid_label(l.host[0..l.host.len() - 6]) || !valid_label(l.serial) || l.port < 1 || l.port > 65535 {
+            return "Invalid light: $name"
+        }
+        if !seen.insert(l.serial.clone()) { return "Duplicate light: $name" }
+    }
+    ""
+}
+
+priv fn valid_light_action(action: str, lamps: Map<str, Light>) -> bool {
+    let p = action.split(":")
+    if p.len() < 3 || p[0] != "light" || lamps.is_empty() || (p[1] != "all" && !lamps.contains(p[1])) { return false }
+    if p.len() == 3 { return p[2] == "toggle" || p[2] == "on" || p[2] == "off" }
+    if p.len() != 4 { return false }
+    let n = std.num.parse_u64(p[3]) ?? 0
+    if p[2] == "brightness" { return n >= 1 && n <= 100 }
+    p[2] == "temperature" && n >= 2900 && n <= 7000
+}
+
+priv fn choose_light(mut p: Panel, name: str) {
+    p.target = name.clone()
+    p.revision += 1
+    p.brightness = ""
+    p.kelvin = ""
+    if p.states.lookup(name) is .Some(r) {
+        if r.status == "ok" {
+            p.brightness = "${r.brightness}"
+            p.kelvin = "${r.kelvin}"
+        }
+    }
+}
+
+// Preserve existing aliases and absent lights; discovery never removes a device.
+priv fn merge_lights(mut s: Editor, found: Map<str, Light>) {
+    if found.is_empty() { s.status = "No Key Lights found on this network"; return }
+    let draft = s.cfg.lights.clone()
+    for alias in found.keys_view() {
+        let .Some(lamp) = found.lookup(alias) else { continue }
+        let key = alias.clone()
+        for name in draft.keys_view() {
+            if draft.lookup(name) is .Some(previous) {
+                if previous.serial == lamp.serial { key = name.clone(); break }
+            }
+        }
+        if draft.lookup(key) is .Some(previous) {
+            if previous.serial != lamp.serial {
+                s.error = true
+                s.status = "Name already used: $key. Check your config."
+                return
+            }
+            if previous.host == lamp.host && previous.port == lamp.port { continue }
+        }
+        draft.insert(key, lamp)
+    }
+    let issue = check_lights(draft)
+    if issue != "" { s.error = true; s.status = issue; return }
+    if std.json.encode(draft) == std.json.encode(s.cfg.lights) {
+        s.status = "No new lights. Use Refresh for current levels."
+        return
+    }
+    s.cfg.lights = move draft
+    s.dirty = true
+    s.status = "Save to use the discovered lights"
+}
+
+priv fn request_lights(mut s: Editor, command: str, mut cmds: ui.Cmds<Msg>)
+    needs { LightJob, std.sys.Process, std.sys.Fs } {
+    if s.locked || s.panel.pending != "" { return }
+    s.error = true
+    if command != "discover" {
+        if s.dirty { s.status = "Save changes before controlling lights"; return }
+        if command != "all:status" && !valid_light_action("light:$command", s.cfg.lights) {
+            s.status = "Use 1 to 100 percent or 2900 to 7000 K"
+            return
+        }
+        let current = snapshot(s.path) ?? .None
+        if current.is_none() || current != s.original { s.status = "Config changed. Reopen the editor."; return }
+    }
+    let program = std.sys.Process.self_path() ?? ""
+    let dir = std.path.parent(program) ?? ""
+    let exe = if program.ends_with("/gui/knurlgui") { "$dir/../knurl" } else { "$dir/knurl" }
+    if !LightJob.start(exe, s.path, command) {
+        s.status = "Cannot start knurl. Install both executables."
+        return
+    }
+    s.panel.pending = command.clone()
+    s.error = false
+    s.status = if command == "discover" { "Finding lights..." } else { "Contacting lights..." }
+    cmds.after(std.time.millis(75), .Poll)
+}
+
+priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
+    let buf = Vec.filled<u8>(8192, 0)
+    let n = LightJob.take(mut buf)
+    if n == 0 { cmds.after(std.time.millis(75), .Poll); return }
+    let search = s.panel.pending == "discover"
+    s.panel.pending = ""
+    let raw = if n > 0 { std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? "" } else { "" }
+    if raw == "" { s.error = true; s.status = "Light request failed. Check the config and knurl installation."; return }
+    if search {
+        merge_lights(mut s, std.json.decode<Map<str, Light>>(raw) ?? Map.new())
+        return
+    }
+    let result = std.json.decode<Map<str, Reading>>(raw) ?? Map.new()
+    let failed = result.is_empty()
+    for name in result.keys_view() {
+        let .Some(r) = result.lookup(name) else { continue }
+        if r.status != "ok" { failed = true }
+        s.panel.states.insert(name.clone(), r)
+    }
+    let target = s.panel.target.clone()
+    choose_light(mut s.panel, target)
+    s.error = failed
+    s.status = if failed { "Some lights unavailable. Try Refresh when connected." } else { "Lights updated" }
+}
+
+priv fn lights_view(s: Editor, mut v: ui.View<Msg>) {
+    let p = s.panel
+    let target = p.target
+    let all = target == "all"
+    v.row("lamps", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("targets", ui.Box { w: fixed(182.0), ..panel(mut v) }) { mut v =>
+            v.label_styled("Key Lights", v.style(title()))
+            v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                v.button_box("all", "All lights", .Fill, fixed(34.0), v.style(control(all)), .Target { name: "all" })
+                for name in s.cfg.lights.keys_view() {
+                    v.button_box("lamp-$name", name, .Fill, fixed(34.0), v.style(control(target == name)), .Target { name: name.clone() })
+                }
+            }
+            v.button_box("discover", "Find lights", .Fill, fixed(34.0), v.style(control(false)), .Request { command: "discover" })
+        }
+        v.scroll("controls-${p.revision}", panel(mut v)) { mut v =>
+            if s.cfg.lights.is_empty() {
+                v.label_styled("No lights configured", v.style(title()))
+                v.text("help", "Connect your lights to the same network, choose Find lights and Save. No requests are made while idle.", v.style(muted()))
+            } else {
+                v.row("toolbar", line()) { mut v =>
+                    v.text_box("name", if all { "All lights" } else { target.clone() }, .Fill, .Hug, v.style(title()))
+                    button(mut v, "refresh", "Refresh", false, .Request { command: "all:status" })
+                    if !all { button(mut v, "remove", "Forget", false, .Forget) }
+                }
+                for name in s.cfg.lights.keys_view() {
+                    if all || target == name {
+                        let label = if p.states.lookup(name) is .Some(r) {
+                            if r.status == "ok" {
+                                let power = if r.on { "On" } else { "Off" }
+                                "$power    ${r.brightness}%    ${r.kelvin} K"
+                            } else { r.status.clone() }
+                        } else { "Not checked" }
+                        v.text("read-$name", "$name     $label", v.style(muted()))
+                    }
+                }
+                v.row("power", line()) { mut v =>
+                    v.text_box("label", "Power", fixed(130.0), .Hug, ui.StyleId.none())
+                    button(mut v, "on", "On", false, .Request { command: "$target:on" })
+                    button(mut v, "off", "Off", false, .Request { command: "$target:off" })
+                    button(mut v, "toggle", "Toggle", false, .Request { command: "$target:toggle" })
+                }
+                v.row("brightness", line()) { mut v =>
+                    v.text_box("label", "Brightness %", fixed(130.0), .Hug, ui.StyleId.none())
+                    v.field("amount", "Brightness", p.brightness, ui.FieldSpec { w: fixed(100.0) }) { move value => Msg.Brightness { value: move value } }
+                    button(mut v, "set", "Set brightness", false, .Request { command: "$target:brightness:${p.brightness}" })
+                }
+                v.row("temperature", line()) { mut v =>
+                    v.text_box("label", "Temperature K", fixed(130.0), .Hug, ui.StyleId.none())
+                    v.field("amount", "Temperature", p.kelvin, ui.FieldSpec { w: fixed(100.0) }) { move value => Msg.Kelvin { value: move value } }
+                    button(mut v, "set", "Set temperature", false, .Request { command: "$target:temperature:${p.kelvin}" })
+                }
+                v.text("hint", "1 to 100% brightness. 2900 K (warm) to 7000 K (cool). Changes apply immediately.", v.style(muted()))
+            }
+        }
+    }
+}

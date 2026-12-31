@@ -1,6 +1,6 @@
 # Knurl
 
-A small peripheral manager for macOS and Linux, written in [Blood](https://blood-lang.org/). One background process handles the **Ulanzi AU05 Vibe Key** and **Logitech MX Master 4**. A separate native Blood editor writes the same JSON file you can keep in your dotfiles. No browser, account, vendor software or network service is required at runtime.
+A small peripheral manager for macOS and Linux, written in [Blood](https://blood-lang.org/). One background process handles the **Ulanzi AU05 Vibe Key** and **Logitech MX Master 4**. **Elgato Key Lights** work on demand over your local network, without Control Center. The native Blood editor, CLI, and background process share `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). No browser, cloud account or always-running light service.
 
 **Hardware status:** AU05 control reports and hold-to-talk were tested on macOS. MX Master 4 support is experimental, tested against HID++ replay fixtures, **not yet on a physical mouse**. Use direct Bluetooth. Bolt, Flow, the graphical Actions Ring and firmware management are not implemented. Knurl can map the Actions Ring button to a shortcut. Primary clicks and cursor motion stay with the OS.
 
@@ -26,7 +26,9 @@ cp -n example.json "$dir/config.json"    # or symlink your dotfile here
 ./knurl run                              # stop with Ctrl+C
 ```
 
-The [starter profile](example.json) binds shortcuts, not DPI or wheel settings. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other. To use just one device, omit the other section.
+The [starter profile](example.json) binds shortcuts, not DPI or wheel settings. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other. To use just one device, omit the other sections.
+
+**Away from the desk:** Knurl responds to device arrivals and removals, not the number of connected displays. macOS uses IOKit notifications. Linux uses inotify, with a slow fallback scan if notifications are unavailable. The Linux manager creates virtual devices only after an input device appears. Knurl doesn't poll the network at login, on resume or while idle. If you only want lights, skip `knurl run` and login startup.
 
 ## Native editor
 
@@ -35,7 +37,7 @@ make gui
 ./gui/knurlgui                           # or ./gui/knurlgui path/to/config.json
 ```
 
-Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs actions. Close it when done. The daemon doesn't load the UI or graphics libraries.
+Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
 `make install` installs both executables as `~/.local/bin/knurl` and `~/.local/bin/knurl-gui` without changing your config or login settings. For the daemon alone, install the built `knurl` binary wherever you keep user commands.
 
@@ -82,6 +84,7 @@ Each device has its own `keys` and optional `apps` object. App bindings override
 - Keyboard: lowercase letters, digits, `f1` through `f20`, arrows, `enter`, `esc`, `backspace`, `tab`, `space`, `home`, `end`, `delete`, `pageup`, `pagedown` and the punctuation names in [mapping.blood](mapping.blood). Physical US key positions, not localized text.
 - Chords: `ctrl+shift+p`, `mod+r`, etc. Input modifiers are ordered `ctrl shift alt meta rightctrl rightshift rightalt rightmeta`. On Mac, Alt is Option and Meta is Command. Output-only `mod` means Command on Mac and Ctrl on Linux. `fn` is a standalone output, not a chord prefix.
 - Mouse actions: `middleclick`, `backclick`, `forwardclick`, `wheelup`, `wheeldown`, `scrollleft`, `scrollright`. Wheel movements are taps, not held keys.
+- Light actions: `light:all:toggle`, `light:left:on`, `light:right:brightness:60` or `light:all:temperature:4500`. Use the aliases in your `lights` section. Bind them to buttons, not fast wheel ticks. Requests run separately so a missing light cannot delay key releases. Another light request from the same process is ignored while one is in flight.
 - Other actions: `none` suppresses an input. `mic` selects the AU05 as the system default input. `exec:program` runs a trusted executable by path or PATH name. No shell, arguments or tilde expansion. Use a quick script: the event loop waits for it with a two-second timeout. **Only load configs you trust.**
 
 ### AU05 Vibe Key
@@ -127,6 +130,36 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 | `haptics` | 0 disables, 1 to 100 sets intensity |
 
 **First live test:** Quit Options+ and stop Knurl if running. Switch the mouse to this computer. Start with `knurl probe` for the reported control count, DPI and battery. Then `knurl monitor mx4` temporarily diverts programmable controls and both wheels without sending output. Press buttons and turn the wheels. Exit with Ctrl+C, then test `knurl run` in a scratch document. Knurl releases temporary diversions on clean exit. If interrupted by a crash, power-cycle the mouse. Verify your workflow before uninstalling Options+.
+
+### Elgato Key Lights
+
+Connect already provisioned Key Lights to the same local network as your computer. In the editor choose **Lights > Find lights**, then **Save**. Discovery merges by serial, keeping aliases and lights that are temporarily absent. Select **All lights** or one light. **Refresh** reads current settings. Power, brightness and temperature buttons act immediately; **Forget** only removes the light from the configuration when you save.
+
+```sh
+knurl lights discover                    # private JSON map, no writes
+knurl lights                             # status of configured lights
+knurl lights left on
+knurl lights right brightness 60         # 1 to 100 percent
+knurl lights all temperature 4500        # 2900 to 7000 Kelvin
+knurl lights all toggle                  # all on if any reachable light is off
+knurl lights all off
+knurl lights --config /path/to/config.json left status
+```
+
+For manual setup, put the JSON returned by `discover` under the top-level `lights` key. Example with fictitious values:
+
+```json
+{
+  "lights": {
+    "left":  {"host": "panel-a.local", "port": 9123, "serial": "EXAMPLE01"},
+    "right": {"host": "panel-b.local", "port": 9123, "serial": "EXAMPLE02"}
+  }
+}
+```
+
+Use up to eight aliases (letters, digits and hyphens, excluding `all` and `discover`). Hostnames follow DHCP changes. The host and serial are device identifiers: exclude them from public dotfiles. If a light's hostname changes, run discovery again. Changing brightness or temperature sends only that property. The hardware reports reciprocal color temperature, so the Kelvin readout is approximate.
+
+The CLI uses `curl` with direct, bounded HTTP requests and checks the product and serial before control. This avoids accidental changes to a different device; it isn't authentication. Use a trusted LAN. One unavailable light doesn't block the others from receiving the command. Inspect `status` for each light; an incomplete operation exits nonzero. macOS discovery uses Bonjour (`_elg._tcp`); allow Local Network access if asked. Linux discovery uses `avahi-browse` (Avahi daemon and `avahi-utils`) and requires `.local` name resolution, e.g. `libnss-mdns`. Initial Wi-Fi provisioning, firmware updates and changing network settings aren't included.
 
 ## Permissions
 

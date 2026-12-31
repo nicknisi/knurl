@@ -1,0 +1,59 @@
+namespace knurl
+
+test "lights and input devices use the same XDG config" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/data/user config")
+        assert config_path() == "/data/user config/knurl/config.json"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative")
+        assert config_path() == "/home/me/.config/knurl/config.json"
+    }
+}
+
+test "Bonjour search collapses duplicate interfaces and rejects remote or malformed hosts" {
+    let hosts = endpoints("Light-A.local.;9123\nlight-a.local;9123\nwrong.com;80\na.local;0\nb.local;65536\nx.local/;80\n")
+    assert hosts.len() == 1
+    assert hosts.contains("light-a.local:9123")
+    assert !valid_host("a@b.local")
+    assert !valid_host("a.local:9123")
+    assert !valid_host("10.0.0.1")
+    assert !valid_host("x.y.local")
+}
+
+test "only Elgato Key Lights with a serial number are eligible" {
+    assert identify(r#"{"productName":"Elgato Key Light","serialNumber":"AB12","features":["lights"]}"#).is_some()
+    assert identify(r#"{"productName":"Something Else","serialNumber":"AB12","features":["lights"]}"#).is_none()
+    assert identify(r#"{"productName":"Elgato Key Light","serialNumber":"","features":["lights"]}"#).is_none()
+    let lamps = Map.new<str, Light>()
+    lamps.insert("left", Light { host: "left.local", serial: "1" })
+    assert light_problem(lamps) == ""
+    lamps.insert("right", Light { host: "right.local", serial: "1" })
+    assert light_problem(lamps) != ""
+}
+
+test "light changes send only requested properties and clamp mired endpoints" {
+    assert payload(["left", "brightness", "55"], false) == r#"{"numberOfLights":1,"lights":[{"brightness":55}]}"#
+    assert payload(["all", "temperature", "2900"], false).contains(":344")
+    assert payload(["all", "temperature", "7000"], false).contains(":143")
+    assert payload(["all", "toggle"], true).contains("\"on\":1")
+    assert !light_action(["left", "brightness", "101"])
+    assert !light_action(["left", "temperature", "0"])
+    assert !light_action(["all", "on", "extra"])
+    assert !light_action(["all"])
+}
+
+test "readings tolerate unavailable devices without guessing their state" {
+    let r = reading(r#"{"numberOfLights":1,"lights":[{"on":1,"brightness":51,"temperature":250}]}"#)
+    assert r.status == "ok" && r.on && r.brightness == 51 && r.kelvin == 4000
+    assert reading("").status == "offline"
+    assert reading(r#"{"numberOfLights":1,"lights":[]}"#).status == "invalid response"
+    assert reading(r#"{"numberOfLights":1,"lights":[{"on":0,"brightness":10,"temperature":0}]}"#).status == "invalid response"
+}
+
+test "light shortcuts validate their target even inside an app override" {
+    let d = std.json.decode<Devices>(r#"{"lights":{"key":{"host":"panel.local","serial":"ABC"}},"mx4":{"keys":{"back":"light:all:off"},"apps":{"term":{"back":"light:key:brightness:40"}}}}"#)?
+    let mouse = d.mx4 ?? Config {}
+    assert problem(names(), mouse, true, d.lights) == ""
+    mouse.keys.insert("back", "light:missing:on")
+    assert problem(names(), mouse, true, d.lights).contains("unknown light")
+}

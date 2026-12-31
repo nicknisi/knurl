@@ -7,7 +7,9 @@ make gui
 ./gui/knurlgui example.json
 ```
 
-**Entry point:** `knurlgui [PATH]`. The first argument is the JSON file, not a directory. Without it, the editor uses `$XDG_CONFIG_HOME/knurl/config.json` or `$HOME/.config/knurl/config.json`. No daemon, `knurl` executable, browser, or device access is required. Validation is local; `exec:` actions are never run.
+**Entry point:** `knurlgui [PATH]` (`knurl-gui` after install). The first argument is the JSON file, not a directory. Without it, the editor uses `$XDG_CONFIG_HOME/knurl/config.json` or `$HOME/.config/knurl/config.json`. No running daemon is required. Validation is local; `exec:` actions are never run. Build from the repo root with `make gui` to include the shared worker and companion CLI.
+
+- **Lights** uses the companion `knurl` executable next to the installed editor (or in the project root when developing). **Find lights** adds discovered Elgato panels to your draft. Save first, then **Refresh** to read their current state. Select one or all and use the power and level controls. These commands act immediately, independent of Save. See [Key Lights](../README.md#elgato-key-lights) for network requirements.
 
 - Choose AU05 or MX Master 4 for mappings. App overrides inherit unmapped inputs from Defaults. Enter the app ID, not a display label.
 - MX settings apply across apps. Blank numbers and **Keep** omit the setting; **Off** explicitly writes `false`.

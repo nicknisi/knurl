@@ -7,15 +7,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <unistd.h>
 #include "bus.h"
 #include "voice.h"
 
-static struct pollfd inputs[18];
+static struct pollfd inputs[19];
 static nfds_t count;
 static int keyboard = -1, mouse = -1, raw = -1;
 static int mx = -1;
-static bool want_mx, want_au;
+static bool want_mx, want_au, monitoring;
+static int hotplug = -1;
 static uint64_t next_scan;
 
 static int read_id(const char *event, const char *field) {
@@ -145,33 +147,66 @@ static int open_mx(const char *device) {
     return -1;
 }
 
+// Wait for device-node changes instead of repeatedly opening sysfs while away.
+static void watch_devices(void) {
+    hotplug = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (hotplug < 0) return;
+    uint32_t mask = IN_CREATE | IN_MOVED_TO | IN_ATTRIB;
+    if (inotify_add_watch(hotplug, "/dev", mask) < 0 ||
+        (want_au && inotify_add_watch(hotplug, "/dev/input", mask) < 0 && errno != ENOENT)) {
+        close(hotplug);
+        hotplug = -1;
+    }
+}
+
+static void device_changes(void) {
+    _Alignas(struct inotify_event) char bytes[4096];
+    ssize_t n = read(hotplug, bytes, sizeof(bytes));
+    for (ssize_t pos = 0; pos < n;) {
+        const struct inotify_event *e = (const void *)(bytes + pos);
+        if (e->mask & IN_Q_OVERFLOW || (e->len && (!strncmp(e->name, "hidraw", 6) ||
+            !strncmp(e->name, "event", 5) || !strcmp(e->name, "input")))) {
+            next_scan = millis() + 150; // Let udev finish assigning access.
+        }
+        if (want_au && e->len && !strcmp(e->name, "input"))
+            inotify_add_watch(hotplug, "/dev/input", IN_CREATE | IN_MOVED_TO | IN_ATTRIB);
+        pos += sizeof(*e) + e->len;
+    }
+}
+
 static void scan(void) {
-    next_scan = millis() + 3000;
+    next_scan = hotplug < 0 ? millis() + 60000 : UINT64_MAX;
     if (want_au && !count) find_au();
-    if (!want_mx || mx >= 0) return;
-    glob_t paths = {0};
-    glob("/sys/class/hidraw/hidraw*", 0, NULL, &paths);
-    for (size_t i = 0; i < paths.gl_pathc && mx < 0; ++i) mx = open_mx(paths.gl_pathv[i]);
-    globfree(&paths);
-    if (mx >= 0) enqueue(MX_ON);
+    if (want_mx && mx < 0) {
+        glob_t paths = {0};
+        glob("/sys/class/hidraw/hidraw*", 0, NULL, &paths);
+        for (size_t i = 0; i < paths.gl_pathc && mx < 0; ++i) mx = open_mx(paths.gl_pathv[i]);
+        globfree(&paths);
+        if (mx >= 0) enqueue(MX_ON);
+    }
+    if (!monitoring && (count || mx >= 0) && keyboard < 0 &&
+        (!create_device(&keyboard, false) || !create_device(&mouse, true))) {
+        perror("knurl: /dev/uinput");
+        lost = true;
+    }
 }
 
 bool kn_start(bool monitor, bool keypad, bool mx4) {
     reset_bus();
     want_mx = mx4;
     want_au = keypad;
-    if (!monitor && (!create_device(&keyboard, false) || !create_device(&mouse, true))) {
-        perror("knurl: /dev/uinput");
-        return false;
-    }
+    monitoring = monitor;
+    watch_devices();
     scan();
-    return true;
+    return !lost;
 }
 
 void kn_close(void) {
     if (keyboard >= 0) close(keyboard);
     if (mouse >= 0) close(mouse);
     if (mx >= 0) close(mx);
+    if (hotplug >= 0) close(hotplug);
+    hotplug = -1;
     keyboard = mouse = mx = -1;
     close_au();
 }
@@ -204,11 +239,15 @@ static bool read_au(int fd) {
 }
 
 static void pump(int ms) {
-    if (millis() >= next_scan) scan();
+    uint64_t now = millis();
+    if (now >= next_scan) { scan(); return; }
+    if (next_scan - now < (uint64_t)ms) ms = (int)(next_scan - now);
     inputs[count] = (struct pollfd){ .fd = mx, .events = POLLIN };
-    int ready = poll(inputs, count + 1, ms);
+    inputs[count + 1] = (struct pollfd){ .fd = hotplug, .events = POLLIN };
+    int ready = poll(inputs, count + 2, ms);
     if (ready < 0 && errno != EINTR) lost = true;
     if (ready <= 0) return;
+    if (inputs[count + 1].revents & POLLIN) device_changes();
     if (inputs[count].revents) {
         uint8_t data[64];
         ssize_t n = read(mx, data, sizeof(data));
@@ -218,6 +257,7 @@ static void pump(int ms) {
             mx = -1;
             reply_state = -1;
             enqueue(MX_OFF);
+            next_scan = millis() + 200;
         }
     }
     for (nfds_t i = 0; i < count; ++i) {
@@ -225,6 +265,7 @@ static void pump(int ms) {
         if (!(inputs[i].revents & POLLIN) || !read_au(inputs[i].fd)) {
             close_au();
             enqueue(AU_OFF);
+            next_scan = millis() + 200;
             break;
         }
     }

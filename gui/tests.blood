@@ -1,5 +1,17 @@
 namespace knurlgui
 
+test "editor accepts the XDG location and an explicit override" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/data/desk")
+        assert config_path() == "/data/desk/knurl/config.json"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert config_path() == "/home/me/.config/knurl/config.json"
+        std.sys.Env.Test.push_arg("/tmp/profile.json")
+        assert config_path() == "/tmp/profile.json"
+    }
+}
+
 test "round trip both devices without losing extensions or adding hardware defaults" {
     let cfg = parse(r#"{"au05":{"keys":{"voice":"fn"},"apps":{"term":{"ctrl+c":"exec:echo hello"}}},"mx4":{"dpi":1600,"invert_thumb":false,"extra":[1,2]},"misc":123456789123456789123456789}"#)?
     assert problem(cfg) == ""
@@ -102,4 +114,41 @@ test "save updates the dotfile without replacing its link" {
         assert std.sys.Fs.read_link("/config.json")? == "/dotfile"
         assert start("/config.json").cfg.settings[0] == "1200"
     }
+}
+
+test "light discovery preserves existing aliases and absent devices until explicitly forgotten" {
+    provide { std.sys.MemFs } {
+        let path = "/config.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}},"lights":{"desk":{"host":"old.local","serial":"AAA"},"fill":{"host":"fill.local","serial":"BBB"}}}"#)?
+        let s = start(path)
+        assert !s.locked
+        update(mut s, .ShowLights)
+        assert s.lighting
+        let found = std.json.decode<Map<str, Light>>(r#"{"left":{"host":"new.local","serial":"AAA"}}"#)?
+        merge_lights(mut s, found)
+        assert s.dirty && s.cfg.lights.len() == 2 && s.cfg.lights.contains("fill")
+        assert (s.cfg.lights.get("desk")?).host == "new.local"
+        assert std.sys.Fs.read_text(path)?.contains("old.local")
+        update(mut s, .Save)
+        assert !s.error && start(path).cfg.lights.len() == 2
+        update(mut s, .Target { name: "fill" })
+        update(mut s, .Forget)
+        update(mut s, .Save)
+        let saved = start(path)
+        assert saved.cfg.lights.len() == 1 && saved.cfg.lights.contains("desk")
+        assert saved.cfg.devices[0].profiles[0].rows[0].action == "fn"
+    }
+}
+
+test "a different light cannot silently take over an existing name" {
+    let s = Editor { path: "/config.json" }
+    s.cfg.lights.insert("key", Light { host: "first.local", serial: "AAA" })
+    let found = std.json.decode<Map<str, Light>>(r#"{"key":{"host":"second.local","serial":"BBB"}}"#)?
+    merge_lights(mut s, found)
+    assert s.error && !s.dirty
+    assert s.cfg.lights.get("key")?.serial == "AAA"
+    assert valid_light_action("light:key:toggle", s.cfg.lights)
+    assert valid_light_action("light:all:brightness:70", s.cfg.lights)
+    assert !valid_light_action("light:unknown:on", s.cfg.lights)
+    assert !valid_light_action("light:all:temperature:1", s.cfg.lights)
 }

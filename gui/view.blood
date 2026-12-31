@@ -88,7 +88,7 @@ priv fn mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
             let hint = if s.device == 0 { "Inputs: voice, enter, ctrl+c, wheelup, wheeldown or another key chord" }
                 else { "Inputs: $MX_INPUTS" }
             v.text("inputs", hint, v.style(muted()))
-            v.text("actions", "Actions: fn, mod+r, mic, none, exec:command, middleclick, backclick, forwardclick, scrollleft, scrollright or a key chord", v.style(muted()))
+            v.text("actions", "Actions: fn, mod+r, mic, none, light:all:toggle, exec:command, middleclick, backclick, forwardclick, scrollleft, scrollright", v.style(muted()))
             v.row("head", line()) { mut v =>
                 v.text_box("input", "Input", fixed(156.0), .Hug, ui.StyleId.none())
                 v.text_box("action", "Action", .Fill, .Hug, ui.StyleId.none())
@@ -113,7 +113,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
         let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
         v.key(.Char { ch: 's' }, mods, .Save)
         v.key(.Enter, mods, .Validate)
-        if !s.hardware { v.key(.Char { ch: 'n' }, mods, .AddRow) }
+        if !s.lighting && !s.hardware { v.key(.Char { ch: 'n' }, mods, .AddRow) }
     }
     let bg = v.style(ui.Style { bg: ink(0x121720) })
     v.col("knurl", ui.Box { h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
@@ -121,16 +121,17 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
         v.row("header", line()) { mut v =>
             v.text_box("title", "Knurl", .Fill, .Hug, v.style(type_style(23.0, 0xf3f6fa, ui.FACE_BOLD)))
             if !s.locked {
-                button(mut v, "au", "AU05", s.device == 0, .Select { device: 0 })
-                button(mut v, "mx", "MX Master 4", s.device == 1 && !s.hardware, .Select { device: 1 })
-                button(mut v, "hardware", "MX settings", s.hardware, .Select { device: 1, hardware: true })
+                button(mut v, "au", "AU05", !s.lighting && s.device == 0, .Select { device: 0 })
+                button(mut v, "mx", "MX Master 4", !s.lighting && s.device == 1 && !s.hardware, .Select { device: 1 })
+                button(mut v, "hardware", "MX settings", !s.lighting && s.hardware, .Select { device: 1, hardware: true })
+                button(mut v, "lights", "Lights", s.lighting, .ShowLights)
             }
         }
         if s.locked {
             v.label_styled("Read only", v.style(title()))
             v.text("why", s.status, v.style(muted()))
         } else {
-            if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
+            if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
             v.row("footer", line()) { mut v =>
                 let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
                 let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
@@ -144,12 +145,24 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, LightJob } {
         let s = start(config_path())
         ui.app.run("Knurl", 820.0, 570.0, move s, draw) { mut state, move msg, mut cmds =>
+            if msg is .Request { command } {
+                request_lights(mut state, command, mut cmds)
+                return
+            }
+            if msg is .Poll {
+                poll_lights(mut state, mut cmds)
+                return
+            }
+            let refresh = msg is .ShowLights
             let app = msg is .AddApp
             let row = msg is .AddRow
             update(mut state, move msg)
+            if refresh && !state.cfg.lights.is_empty() && !state.dirty {
+                request_lights(mut state, "all:status", mut cmds)
+            }
             if !state.locked && (app || row) {
                 let editor = ui.key("knurl").child("workspace").child(editor_key(state))
                 if app { cmds.focus(editor.child("app").child("name")) }

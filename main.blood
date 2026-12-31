@@ -4,11 +4,14 @@ priv extern service Native {
     fn start(monitor: bool, keypad: bool, mx4: bool) -> bool = "kn_start"
     fn next(mut packet: [u8], probe: bool) -> i32 = "kn_next"
     fn watch(path: [u8]) = "kn_watch"
+    fn job(program: [u8], config: [u8], action: [u8]) -> bool = "kn_job"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
     fn send(event: i32) -> bool = "kn_send"
     fn close() = "kn_close"
     @target(os: "macos")
     fn front(mut name: [u8]) -> u64 = "kn_front"
+    @target(os: "macos")
+    fn discover(mut hosts: [u8]) -> u64 = "kn_discover"
     @target(os: "macos")
     fn mic() -> bool = "kn_mic"
 }
@@ -80,7 +83,7 @@ priv fn send(events: Vec<i32>) -> bool needs { Native } {
     true
 }
 
-priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, monitor: bool) -> bool
+priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, monitor: bool, path: str) -> bool
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let id = event.unsigned_abs().to_u64()
     let mouse = id >= MX_BASE
@@ -103,6 +106,12 @@ priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, 
     }
     let fallback = if mouse { mouse_fallback(id - MX_BASE) } else { "none" }
     let action = resolve(config, app, source, fallback)
+    if action.starts_with("light:") {
+        let exe = std.sys.Process.self_path() ?? ""
+        if !Native.job(exe, path, action[6..]) {
+            std.sys.Stdio.eprintln("knurl: light request busy or unavailable")
+        }
+    }
     if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("knurl: microphone unavailable") }
     if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
         std.sys.Stdio.eprintln("knurl: command failed: $action")
@@ -132,16 +141,18 @@ priv fn read_config(path: str, table: Vec<str>) -> Option<Devices> needs { std.s
             Devices { au05: legacy, mx4: .None }
         }
     }
-    if devices.au05.is_none() && devices.mx4.is_none() {
-        error("$path: expected an au05 or mx4 device")
+    let issue = light_problem(devices.lights)
+    if issue != "" { error("$path: $issue"); return .None }
+    if devices.au05.is_none() && devices.mx4.is_none() && devices.lights.is_empty() {
+        error("$path: expected au05, mx4 or lights")
         return .None
     }
     if devices.au05 is .Some(cfg) {
-        let why = problem(table, cfg)
+        let why = problem(table, cfg, false, devices.lights)
         if why != "" { error("au05: $why"); return .None }
     }
     if devices.mx4 is .Some(cfg) {
-        let why = problem(table, cfg, true)
+        let why = problem(table, cfg, true, devices.lights)
         if why != "" { error("mx4: $why"); return .None }
     }
     .Some(devices)
@@ -185,7 +196,7 @@ priv fn listen(mut devices: Devices, table: Vec<str>, mode: str, path: str) -> u
                 std.sys.Stdio.eprintln("MX Master 4 connected")
             } else if event == 1001 {
                 for edge in mouse_events(mut mouse, packet) {
-                    if !dispatch(mut state, mx, table, edge, monitor) { return error("MX output failed") }
+                    if !dispatch(mut state, mx, table, edge, monitor, path) { return error("MX output failed") }
                 }
             } else if event == 1002 {
                 drain(mut state, true)
@@ -206,18 +217,29 @@ priv fn listen(mut devices: Devices, table: Vec<str>, mode: str, path: str) -> u
                 return error("no MX Master 4 Bluetooth HID++ interface found")
             } else if event.unsigned_abs().to_u64() >= table.len() {
                 return error("input stream lost")
-            } else if !dispatch(mut state, au, table, event, monitor) { return error("AU05 output failed") }
+            } else if !dispatch(mut state, au, table, event, monitor, path) { return error("AU05 output failed") }
         }
     }
+}
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.starts_with("/") { xdg } else { "$home/.config" }
+}
+
+priv fn config_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "knurl/config.json")
 }
 
 priv fn cli(args: Vec<str>) -> u8
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let mode = args.get_cloned(0) ?? "help"
     if mode == "help" || mode == "--help" || mode == "-h" {
-        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status")
+        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | lights [discover|NAME COMMAND]")
         return 0
     }
+    if mode == "lights" { return lights_cli(args) }
     if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check" && mode != "monitor" && mode != "login") {
         return error("unexpected arguments; see knurl --help")
     }
@@ -241,19 +263,21 @@ priv fn cli(args: Vec<str>) -> u8
         }
         return listen(mut devices, table, mode, "")
     }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    let dir = if xdg == "" { "$home/.config" } else { xdg.clone() }
     if mode == "login" {
-        return login(args.get_cloned(1) ?? "status", home, dir) catch {
+        let home = std.sys.Env.var("HOME") ?? ""
+        return login(args.get_cloned(1) ?? "status", home, config_dir()) catch {
             std.sys.IoError { path, .. } => error("login setup failed: $path")
         }
     }
     if mode != "run" && mode != "check" { return error("unknown command: $mode; see knurl --help") }
-    let path = args.get_cloned(1) ?? "$dir/knurl/config.json"
+    let path = args.get_cloned(1) ?? config_path()
     let .Some(devices) = read_config(path, table) else { return 1 }
     if mode == "check" {
         std.sys.Stdio.eprintln("$path: OK")
+        return 0
+    }
+    if devices.au05.is_none() && devices.mx4.is_none() {
+        std.sys.Stdio.eprintln("Lights work on demand. No background input devices configured.")
         return 0
     }
     listen(mut devices, table, mode, path)

@@ -20,6 +20,7 @@ static uint8_t pending[20], answer[16];
 static int reply_state;
 
 static void pump(int ms);
+int32_t kn_take(uint8_t *buf, size_t capacity);
 static bool mx_write(const uint8_t frame[20]);
 
 static uint64_t millis(void) {
@@ -104,6 +105,7 @@ int32_t kn_next(uint8_t *packet, size_t size, bool probe) {
     uint64_t until = probe ? millis() + 1000 : 0;
     while (!lost && !stopped && head == tail) {
         if (probe && millis() >= until) return NOT_FOUND;
+        kn_take(NULL, 0);
         if (changed()) return RELOAD;
         pump(1000);
     }
