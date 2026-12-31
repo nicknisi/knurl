@@ -1,5 +1,7 @@
 namespace knurl
 
+priv const VERSION: str = "0.1.0" // x-release-please-version
+
 priv extern service Native {
     fn start(monitor: bool, keypad: bool, mx4: bool) -> bool = "kn_start"
     fn next(mut packet: [u8], probe: bool) -> i32 = "kn_next"
@@ -235,6 +237,10 @@ priv fn config_path() -> str needs { std.sys.Env } {
 priv fn cli(args: Vec<str>) -> u8
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let mode = args.get_cloned(0) ?? "help"
+    if mode == "--version" || mode == "-V" {
+        std.sys.Stdio.write_out("knurl $VERSION\n") catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
     if mode == "help" || mode == "--help" || mode == "-h" {
         std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | lights [discover|NAME COMMAND]")
         return 0

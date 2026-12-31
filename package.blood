@@ -1,6 +1,6 @@
 Package {
     name: "knurl"
-    version: "0.1.0"
+    version: "0.1.0" // x-release-please-version
     toolchain: "0.0.28"
     entry: "knurl.main"
     ffi: Ffi {
