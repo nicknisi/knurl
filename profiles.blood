@@ -1,0 +1,88 @@
+namespace knurl
+
+priv struct Profile {
+    devices: Devices
+    original: Option<str> = .None
+}
+
+// Only offer shortcuts. No OS microphone selection, permanent HID++ settings or app overrides.
+priv fn initial_bindings(device: str) -> Map<str, str> {
+    let keys = Map.new<str, str>()
+    if device == "au05" {
+        keys.insert("voice", "fn")
+        for key in ["enter", "ctrl+c", "ctrl+rightbracket", "wheelup", "wheeldown"] {
+            keys.insert(key.clone(), key.clone())
+        }
+    } else if device == "mx4" {
+        keys.insert("back", if std.os.macos() { "meta+leftbracket" } else { "alt+left" })
+        keys.insert("forward", if std.os.macos() { "meta+rightbracket" } else { "alt+right" })
+    }
+    keys
+}
+
+priv fn offer_input(device: str) needs { std.sys.Stdio } {
+    let what = if device == "au05" { "AU05 detected. Use held Fn for voice and pass through the buttons and wheel?" }
+        else { "MX Master 4 detected. Use Back and Forward shortcuts? DPI and wheel settings stay unchanged." }
+    std.sys.Stdio.eprintln("$what Save and enable? [y/N]")
+}
+
+priv fn accept_input(device: str, path: str, original: Option<str>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let answer = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in_max(mut answer, 64) ?? 0
+    let yes = std.text.ascii_lower_str((answer.to_str() ?? "").trim())
+    if n == 0 || (yes != "y" && yes != "yes") {
+        std.sys.Stdio.eprintln("Skipped $device for this session.")
+        return false
+    }
+    let keys = std.json.encode(initial_bindings(device))
+    remember_section(path, original, device, "{\"keys\":$keys}") catch {
+        std.sys.IoError { kind, .. } => { config_io_error(path, kind); return false }
+        std.json.Bad { .. } => { error("$path: invalid JSON; no changes made"); return false }
+    }
+    std.sys.Stdio.eprintln("Saved $device to $path")
+    true
+}
+
+priv fn remember_section(path: str, original: Option<str>, section: str, json: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad } {
+    let raw = original.clone() ?? "{}"
+    let root = std.json.decode<Map<str, std.json.Value>>(raw)?
+    // Legacy flat keypad profiles need a device key once there is a second device.
+    if !root.is_empty() && !root.contains("au05") && !root.contains("mx4") && !root.contains("lights") {
+        root.clear()
+        root.insert("au05", std.json.decode<std.json.Value>(raw)?)
+    }
+    root.insert(section.clone(), std.json.decode<std.json.Value>(json)?)
+    let text = std.json.format_pretty(std.json.encode(root))?
+    let target = if original.is_some() { std.sys.Fs.resolve(path)? } else { path.clone() }
+    if original.is_none() {
+        let parent = std.path.parent(target) ?? ""
+        if parent != "" && !std.sys.Fs.exists(parent)? {
+            let base = std.path.parent(parent) ?? ""
+            if base != "" { std.sys.Fs.make_dir_all(base)? }
+            std.sys.Fs.create_dir_mode(parent, 448)?
+        }
+    }
+    let temp = std.sys.AtomicFile.create(target, 384)?
+    temp.write_all("$text\n") catch { std.sys.IoError { kind, path: file } => {
+        temp.abort()
+        fail std.sys.IoError { kind, path: file }
+    } }
+    if original.is_some() {
+        let current: Option<str> = try std.sys.Fs.read_text(target)
+        if current != original {
+            temp.abort()
+            fail std.sys.IoError { kind: .Exists, path: path.clone() }
+        }
+        temp.commit()?
+    } else {
+        // Publish without clobbering a config created while the prompt was open.
+        std.sys.Fs.link_os(temp.temp_path(), std.path.OsPath.from_str(target)) catch {
+            std.sys.IoError { kind, .. } => {
+                temp.abort()
+                fail std.sys.IoError { kind, path: path.clone() }
+            }
+        }
+        temp.abort()
+    }
+}

@@ -16,7 +16,7 @@ static struct pollfd inputs[19];
 static nfds_t count;
 static int keyboard = -1, mouse = -1, raw = -1;
 static int mx = -1;
-static bool want_mx, want_au, monitoring;
+static bool want_mx, want_au, monitoring, detect_au, detect_mx;
 static int hotplug = -1;
 static uint64_t next_scan;
 
@@ -53,8 +53,6 @@ static int raw_sibling(const char *event) {
 
 // Filter via sysfs first, then verify the opened descriptor before grabbing it.
 static bool capture(const char *event) {
-    if (read_id(event, "vendor") != AU_VENDOR || read_id(event, "product") != AU_PRODUCT)
-        return true;
     char path[256];
     snprintf(path, sizeof(path), "/dev/input/%s", strrchr(event, '/') + 1);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -102,7 +100,17 @@ static void find_au(void) {
     glob_t paths = {0};
     bool ok = true;
     glob("/sys/class/input/event*", 0, NULL, &paths);
-    for (size_t i = 0; i < paths.gl_pathc && ok; i++) ok = capture(paths.gl_pathv[i]);
+    for (size_t i = 0; i < paths.gl_pathc && ok; i++) {
+        const char *event = paths.gl_pathv[i];
+        if (read_id(event, "vendor") != AU_VENDOR || read_id(event, "product") != AU_PRODUCT ||
+            read_id(event, "bustype") != BUS_USB) continue;
+        if (detect_au) {
+            enqueue(OFFER_AU);
+            detect_au = false;
+            break;
+        }
+        ok = capture(event);
+    }
     globfree(&paths);
     if (raw >= 0) inputs[count++] = (struct pollfd){ .fd = raw, .events = POLLIN };
     if (!ok) { close_au(); return; }
@@ -129,7 +137,6 @@ static bool is_mx(const char *device) {
 }
 
 static int open_mx(const char *device) {
-    if (!is_mx(device)) return -1;
     char path[256];
     snprintf(path, sizeof(path), "/dev/%s", strrchr(device, '/') + 1);
     int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -153,7 +160,7 @@ static void watch_devices(void) {
     if (hotplug < 0) return;
     uint32_t mask = IN_CREATE | IN_MOVED_TO | IN_ATTRIB;
     if (inotify_add_watch(hotplug, "/dev", mask) < 0 ||
-        (want_au && inotify_add_watch(hotplug, "/dev/input", mask) < 0 && errno != ENOENT)) {
+        ((want_au || detect_au) && inotify_add_watch(hotplug, "/dev/input", mask) < 0 && errno != ENOENT)) {
         close(hotplug);
         hotplug = -1;
     }
@@ -168,7 +175,7 @@ static void device_changes(void) {
             !strncmp(e->name, "event", 5) || !strcmp(e->name, "input")))) {
             next_scan = millis() + 150; // Let udev finish assigning access.
         }
-        if (want_au && e->len && !strcmp(e->name, "input"))
+        if ((want_au || detect_au) && e->len && !strcmp(e->name, "input"))
             inotify_add_watch(hotplug, "/dev/input", IN_CREATE | IN_MOVED_TO | IN_ATTRIB);
         pos += sizeof(*e) + e->len;
     }
@@ -176,11 +183,19 @@ static void device_changes(void) {
 
 static void scan(void) {
     next_scan = hotplug < 0 ? millis() + 60000 : UINT64_MAX;
-    if (want_au && !count) find_au();
-    if (want_mx && mx < 0) {
+    if ((want_au || detect_au) && !count) find_au();
+    if ((want_mx || detect_mx) && mx < 0) {
         glob_t paths = {0};
         glob("/sys/class/hidraw/hidraw*", 0, NULL, &paths);
-        for (size_t i = 0; i < paths.gl_pathc && mx < 0; ++i) mx = open_mx(paths.gl_pathv[i]);
+        for (size_t i = 0; i < paths.gl_pathc && mx < 0; ++i) {
+            if (!is_mx(paths.gl_pathv[i])) continue;
+            if (detect_mx) {
+                enqueue(OFFER_MX);
+                detect_mx = false;
+                break;
+            }
+            mx = open_mx(paths.gl_pathv[i]);
+        }
         globfree(&paths);
         if (mx >= 0) enqueue(MX_ON);
     }
@@ -191,10 +206,12 @@ static void scan(void) {
     }
 }
 
-bool kn_start(bool monitor, bool keypad, bool mx4) {
+bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
     reset_bus();
     want_mx = mx4;
     want_au = keypad;
+    detect_au = discover && !keypad;
+    detect_mx = discover && !mx4;
     monitoring = monitor;
     watch_devices();
     scan();

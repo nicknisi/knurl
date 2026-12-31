@@ -3,8 +3,8 @@ namespace knurl
 priv const VERSION: str = "0.2.0" // x-release-please-version
 
 priv extern service Native {
-    fn start(monitor: bool, keypad: bool, mx4: bool) -> bool = "kn_start"
-    fn next(mut packet: [u8], probe: bool) -> i32 = "kn_next"
+    fn start(monitor: bool, keypad: bool, mx4: bool, discover: bool) -> bool = "kn_start"
+    fn next(mut packet: [u8], probe: bool, asking: bool) -> i32 = "kn_next"
     fn watch(path: [u8]) = "kn_watch"
     fn job(program: [u8], config: [u8], action: [u8]) -> bool = "kn_job"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
@@ -140,12 +140,22 @@ priv fn config_io_error(path: str, kind: std.sys.IoKind) -> u8 needs { std.sys.S
     }
 }
 
-priv fn read_config(path: str, table: Vec<str>) -> Option<Devices> needs { std.sys.Fs, std.sys.Stdio } {
+priv fn read_config(path: str, table: Vec<str>, setup: bool = false) -> Option<Profile>
+    needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            // A dangling link counts as a file. Never replace a broken dotfile.
+            if setup && !(std.sys.Fs.exists(path) ?? true) {
+                return .Some(Profile { devices: Devices { au05: .None, mx4: .None } })
+            }
+            error("$path: file or link target not found; use 'knurl run' in a terminal for first-time setup")
+            return .None
+        }
         std.sys.IoError { kind, .. } => { config_io_error(path, kind); return .None }
         std.Malformed { .. } => { error("$path: expected UTF-8"); return .None }
     }
-    parse_config(path, text, table)
+    let .Some(devices) = parse_config(path, text, table, setup) else { return .None }
+    .Some(Profile { devices, original: if setup { .Some(move text) } else { .None } })
 }
 
 priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = false) -> Option<Devices>
@@ -175,27 +185,32 @@ priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = 
     .Some(devices)
 }
 
-priv fn listen(mut devices: Devices, table: Vec<str>, mode: str, path: str) -> u8
+priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, discover: bool = false) -> u8
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let monitor = mode != "run"
     let probe = mode == "probe"
+    let skipped = Set.new<str>()
     loop {
+        let devices = profile.devices
         let au = devices.au05.clone() ?? Config {}
         let mx = devices.mx4.clone() ?? Config {}
+        let offers = Vec.new<str>()
         let mouse = Mouse {}
         let state = State {}
         defer Native.close()
-        if !Native.start(monitor, devices.au05.is_some(), devices.mx4.is_some()) { return 1 }
+        if !Native.start(monitor, devices.au05.is_some(), devices.mx4.is_some(), discover) { return 1 }
         defer {
             drain(mut state, true)
             drain(mut state, false)
             restore_mouse(mouse)
         }
         if !monitor { Native.watch(path) }
-        if !probe { std.sys.Stdio.eprintln("Knurl listening. Ctrl+C to stop.") }
+        if discover && devices.au05.is_none() && devices.mx4.is_none() {
+            std.sys.Stdio.eprintln("Knurl listening for an AU05 or Bluetooth MX Master 4. Ctrl+C to stop.")
+        } else if !probe { std.sys.Stdio.eprintln("Knurl listening. Ctrl+C to stop.") }
         let packet = Vec.filled<u8>(20, 0)
         loop {
-            let event = Native.next(mut packet, probe)
+            let event = Native.next(mut packet, probe, !offers.is_empty())
             if event == 0 { return 0 }
             if event == 1000 {
                 if probe {
@@ -224,9 +239,22 @@ priv fn listen(mut devices: Devices, table: Vec<str>, mode: str, path: str) -> u
                 std.sys.Stdio.eprintln("AU05 disconnected")
             } else if event == 1004 {
                 std.sys.Stdio.eprintln("AU05 connected")
-            } else if event == 1005 {
-                if read_config(path, table) is .Some(updated) {
-                    devices = updated
+            } else if event == 1007 || event == 1008 {
+                let device = if event == 1007 { "au05" } else { "mx4" }
+                if !discover || skipped.contains(device) || offers.contains(device) { continue }
+                if offers.is_empty() { offer_input(device) }
+                offers.push(device)
+            } else if event == 1005 || event == 1009 {
+                if event == 1009 {
+                    let .Some(device) = offers.try_remove(0) else { continue }
+                    if !accept_input(device, path, profile.original) {
+                        skipped.insert(device.clone())
+                        if !offers.is_empty() { offer_input(offers[0]) }
+                        continue
+                    }
+                }
+                if read_config(path, table, discover) is .Some(updated) {
+                    profile = updated
                     break
                 }
                 std.sys.Stdio.eprintln("knurl: keeping previous settings")
@@ -282,7 +310,8 @@ priv fn cli(args: Vec<str>) -> u8
             au05: if target == "au05" { .Some(Config {}) } else { .None }
             mx4: if target == "mx4" { .Some(Config {}) } else { .None }
         }
-        return listen(mut devices, table, mode, "")
+        let profile = Profile { devices }
+        return listen(mut profile, table, mode, "")
     }
     if mode == "login" {
         let home = std.sys.Env.var("HOME") ?? ""
@@ -292,16 +321,17 @@ priv fn cli(args: Vec<str>) -> u8
     }
     if mode != "run" && mode != "check" { return error("unknown command: $mode; see knurl --help") }
     let path = args.get_cloned(1) ?? config_path()
-    let .Some(devices) = read_config(path, table) else { return 1 }
+    let discover = mode == "run" && args.len() == 1 && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
+    let .Some(profile) = read_config(path, table, discover) else { return 1 }
     if mode == "check" {
         std.sys.Stdio.eprintln("$path: OK")
         return 0
     }
-    if devices.au05.is_none() && devices.mx4.is_none() {
+    if !discover && profile.devices.au05.is_none() && profile.devices.mx4.is_none() {
         std.sys.Stdio.eprintln("Lights work on demand. No background input devices configured.")
         return 0
     }
-    listen(mut devices, table, mode, path)
+    listen(mut profile, table, mode, path, discover)
 }
 
 pub fn main() -> u8 {

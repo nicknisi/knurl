@@ -306,9 +306,8 @@ priv fn run_lights(command: str, path: str) -> u8 needs { Native, std.sys.Proces
     if parts.is_empty() {
         return error("expected status, on, off, toggle, brightness 1..100 or temperature 2900..7000; see knurl lights --help")
     }
-    // A dangling dotfile symlink is not a missing profile. Don't replace it.
-    let original: Option<str> = if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_text(path)?) } else { .None }
-    let .Some(devices) = parse_config(path, original.clone() ?? "{}", names(), true) else { return 1 }
+    let .Some(profile) = read_config(path, names(), true) else { return 1 }
+    let devices = profile.devices.clone()
     let setup = devices.lights.is_empty()
     let interactive = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     let status = parts[1] == "status"
@@ -337,53 +336,9 @@ priv fn run_lights(command: str, path: str) -> u8 needs { Native, std.sys.Proces
             if status { return code }
             return error("cancelled; no lights changed")
         }
-        remember_lights(path, original, devices.lights)?
+        remember_section(path, profile.original, "lights", std.json.encode(devices.lights))?
         std.sys.Stdio.write_out("Saved to $path\n")?
         if status { return code }
     }
     show_lights(control(devices.lights, parts))?
-}
-
-priv fn remember_lights(path: str, original: Option<str>, lights: Map<str, Light>) needs { std.sys.Fs }
-    fails { std.sys.IoError, std.json.Bad } {
-    let raw = original.clone() ?? "{}"
-    let root = std.json.decode<Map<str, std.json.Value>>(raw)?
-    // Legacy flat keypad profiles need a device key once there is a second device.
-    if !root.is_empty() && !root.contains("au05") && !root.contains("mx4") && !root.contains("lights") {
-        root.clear()
-        root.insert("au05", std.json.decode<std.json.Value>(raw)?)
-    }
-    root.insert("lights", std.json.decode<std.json.Value>(std.json.encode(lights))?)
-    let text = std.json.format_pretty(std.json.encode(root))?
-    let target = if original.is_some() { std.sys.Fs.resolve(path)? } else { path.clone() }
-    if original.is_none() {
-        let parent = std.path.parent(target) ?? ""
-        if parent != "" && !std.sys.Fs.exists(parent)? {
-            let base = std.path.parent(parent) ?? ""
-            if base != "" { std.sys.Fs.make_dir_all(base)? }
-            std.sys.Fs.create_dir_mode(parent, 448)?
-        }
-    }
-    let temp = std.sys.AtomicFile.create(target, 384)?
-    temp.write_all("$text\n") catch { std.sys.IoError { kind, path: file } => {
-        temp.abort()
-        fail std.sys.IoError { kind, path: file }
-    } }
-    if original.is_some() {
-        let current: Option<str> = try std.sys.Fs.read_text(target)
-        if current != original {
-            temp.abort()
-            fail std.sys.IoError { kind: .Exists, path: path.clone() }
-        }
-        temp.commit()?
-    } else {
-        // Publish without clobbering a config created while the prompt was open.
-        std.sys.Fs.link_os(temp.temp_path(), std.path.OsPath.from_str(target)) catch {
-            std.sys.IoError { kind, .. } => {
-                temp.abort()
-                fail std.sys.IoError { kind, path: path.clone() }
-            }
-        }
-        temp.abort()
-    }
 }

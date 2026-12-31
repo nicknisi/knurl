@@ -7,6 +7,8 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include "bus.h"
 
 static unsigned changes, restored, settings, round_number, outputs;
@@ -15,20 +17,40 @@ static const int expected[] = {
     224, 6, -6, -224, 40, -40, 259, -232
 };
 
-bool kn_start(bool monitor, bool keypad, bool mx4) {
-    assert(!monitor && keypad && mx4);
+static bool setup, au_active, mx_active, au_seen, mx_seen;
+
+bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
     reset_bus();
+    setup = getenv("KNURL_REPLAY_SETUP") != NULL;
+    if (setup) {
+        assert(!monitor && discover);
+        au_active = keypad;
+        mx_active = mx4;
+        au_seen = mx_seen = false;
+        return true;
+    }
+    assert(!monitor && !discover && keypad && mx4);
     enqueue(MX_ON);
     return true;
 }
 
 void kn_close(void) {
+    if (setup) {
+        assert(!settings && restored == changes);
+        if (mx_active && mx_seen) assert(changes == 2);
+        return;
+    }
     assert(restored == 4 && changes == 4 && settings == 3);
     assert(outputs == sizeof(expected) / sizeof(*expected));
     puts("Passed hardware-free HID++ session and restoration");
 }
 
 bool kn_send(int32_t code) {
+    if (setup) {
+        assert(au_active && (code == 232 || code == -232));
+        if (code == -232) fprintf(stderr, "Fn released\n");
+        return true;
+    }
     assert(outputs < sizeof(expected) / sizeof(*expected));
     assert(expected[outputs++] == code);
     return true;
@@ -74,12 +96,12 @@ static bool mx_write(const uint8_t frame[20]) {
             else { assert(fn == 2 && a == 3 && b == 55); settings++; }
             break;
         case 9:
-            assert(!a && (b == 0x53 || b == 0xc3));
+            assert(!a && (b == 0x53 || b == (setup ? 0x56 : 0xc3)));
             if (fn == 2) { r[4] = a; r[5] = b; }
             else {
                 assert(fn == 3);
-                if (c & 1) { assert(c == (b == 0x53 ? 3 : 0x33)); changes++; }
-                else { assert(c == (b == 0x53 ? 2 : 0x22)); restored++; }
+                if (c & 1) { assert(c == (b == 0xc3 ? 0x33 : 3)); changes++; }
+                else { assert(c == (b == 0xc3 ? 0x22 : 2)); restored++; }
             }
             break;
         case 10:
@@ -102,6 +124,19 @@ static void notify(uint8_t idx, uint8_t event, uint8_t a, uint8_t b, uint8_t c) 
 }
 
 static void pump(int ms) {
+    if (setup) {
+        if (!au_seen && access("plug-au05", F_OK) == 0) {
+            au_seen = true;
+            enqueue(au_active ? AU_ON : OFFER_AU);
+        }
+        if (!mx_seen && access("plug-mx4", F_OK) == 0) {
+            mx_seen = true;
+            enqueue(mx_active ? MX_ON : OFFER_MX);
+        }
+        if (au_active && unlink("press") == 0) { enqueue(1); enqueue(-1); }
+        usleep(10000);
+        return;
+    }
     (void)ms;
     if (round_number == 2) { stopped = 1; return; }
     if (round_number++ == 1) {

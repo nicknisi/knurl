@@ -24,7 +24,21 @@ Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [r
 
 For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized. Linux builds target glibc (2.34+ for the CLI, 2.38+ for the editor). The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
 
-Use `knurl-gui` to create a config, or put a copy of the [starter profile](example.json) at `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). Check [permissions](#permissions), then run `knurl check` and `knurl run`. Use `brew upgrade nicknisi/tap/knurl` or `mise upgrade github:nicknisi/knurl` to update. Restart the manager after upgrading. If you opted into [login startup](#start-at-login), rerun `knurl login on` after upgrades because the installed binary path may have changed.
+Check [permissions](#permissions), quit other remappers, then start in a terminal:
+
+```sh
+knurl run
+```
+
+No config file is required. Connect an AU05 or pair an MX Master 4 over Bluetooth now or later. Knurl asks before taking over each new device type. Type `y` to save and enable it, or decline to skip it for this session. Other configured devices keep working while you decide. On the next run, saved devices reconnect without a prompt.
+
+- **AU05:** hold Voice for Fn. Enter, Ctrl+C, Ctrl+], and the two wheel directions keep their normal actions. This doesn't select a microphone or start recording.
+- **MX Master 4:** map Back and Forward to browser navigation (Command+[ and Command+] on macOS, Alt+Left and Alt+Right on Linux). No DPI, SmartShift, wheel or haptic settings are written.
+- **Key Lights:** run `knurl lights` separately when you want them. The input manager doesn't scan your network.
+
+Knurl adds only the approved section to `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). It preserves other sections, including lights, and follows existing dotfile symlinks. Customize in `knurl-gui` or edit the JSON. For a fixed set of devices, pass a path to `knurl run FILE`. Explicit profiles, noninteractive sessions and login startup only manage configured devices. Use `knurl check` to validate a saved profile.
+
+Use `brew upgrade nicknisi/tap/knurl` or `mise upgrade github:nicknisi/knurl` to update. Restart the manager after upgrading. If you opted into [login startup](#start-at-login), rerun `knurl login on` after upgrades because the installed binary path may have changed.
 
 ### Build from source
 
@@ -41,14 +55,10 @@ make daemon                         # no GUI dependencies
 Check [permissions](#permissions) before running. Stop any previous AU05 manager and quit Options+ or other mouse remappers first. Do not run Knurl as root.
 
 ```sh
-dir="${XDG_CONFIG_HOME:-$HOME/.config}/knurl"
-mkdir -p "$dir"
-cp -n example.json "$dir/config.json"    # or symlink your dotfile here
-./knurl check
 ./knurl run                              # stop with Ctrl+C
 ```
 
-The [starter profile](example.json) binds shortcuts, not DPI or wheel settings. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other. To use just one device, omit the other sections.
+The optional [starter profile](example.json) includes more shortcuts and per-app examples. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other.
 
 **Away from the desk:** Knurl responds to device arrivals and removals, not the number of connected displays. macOS uses IOKit notifications. Linux uses inotify, with a slow fallback scan if notifications are unavailable. The Linux manager creates virtual devices only after an input device appears. Knurl doesn't poll the network at login, on resume or while idle. If you only want lights, skip `knurl run` and login startup.
 

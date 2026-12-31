@@ -1,5 +1,6 @@
 #pragma once
 #include <limits.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -7,7 +8,8 @@
 
 // The two transports and Blood's dispatcher run on one thread. A setup reply
 // can be interleaved with key-up events, so never drop input while waiting.
-enum { MX_ON = 1000, MX_REPORT, MX_OFF, AU_OFF, AU_ON, RELOAD, NOT_FOUND };
+enum { MX_ON = 1000, MX_REPORT, MX_OFF, AU_OFF, AU_ON, RELOAD, NOT_FOUND,
+       OFFER_AU, OFFER_MX, ANSWER };
 static struct { int code; uint8_t packet[20]; } queue[256];
 static size_t head, tail;
 static bool lost;
@@ -81,7 +83,7 @@ void kn_watch(const uint8_t *path, size_t size) {
     if (!size || size >= sizeof(watched)) return;
     memcpy(watched, path, size);
     watched[size] = 0;
-    if (stat(watched, &snapshot)) watched[0] = 0;
+    if (stat(watched, &snapshot)) memset(&snapshot, 0, sizeof(snapshot));
     checked = millis();
 }
 
@@ -101,13 +103,18 @@ static bool changed(void) {
     return dirty;
 }
 
-int32_t kn_next(uint8_t *packet, size_t size, bool probe) {
+int32_t kn_next(uint8_t *packet, size_t size, bool probe, bool asking) {
     uint64_t until = probe ? millis() + 1000 : 0;
     while (!lost && !stopped && head == tail) {
         if (probe && millis() >= until) return NOT_FOUND;
         kn_take(NULL, 0);
         if (changed()) return RELOAD;
-        pump(1000);
+        // Keep releasing held keys while a user considers another peripheral.
+        if (asking) {
+            struct pollfd input = { .fd = 0, .events = POLLIN };
+            if (poll(&input, 1, 0) > 0) return ANSWER;
+        }
+        pump(asking ? 150 : 1000);
     }
     if (stopped) return 0;
     if (lost || size != 20) return LOST;

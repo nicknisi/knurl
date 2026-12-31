@@ -8,8 +8,7 @@
 
 static IOHIDManagerRef manager, mouse_manager;
 static IOHIDDeviceRef mouse;
-
-
+static bool detect_au, detect_mx;
 
 static void keyboard_report(void *ctx, IOReturn status, void *sender, IOHIDReportType type,
                             uint32_t id, uint8_t *bytes, CFIndex size) {
@@ -46,7 +45,8 @@ static void input(void *ctx, IOReturn status, void *sender, IOHIDValueRef value)
 static void connected(void *ctx, IOReturn status, void *sender, IOHIDDeviceRef device) {
     (void)sender;
     if (status != kIOReturnSuccess) return;
-    if (ctx == &manager) enqueue(AU_ON);
+    if (ctx == &manager) enqueue(detect_au ? OFFER_AU : AU_ON);
+    else if (detect_mx) enqueue(OFFER_MX);
     else if (!mouse) {
         mouse = (IOHIDDeviceRef)CFRetain(device);
         enqueue(MX_ON);
@@ -55,7 +55,7 @@ static void connected(void *ctx, IOReturn status, void *sender, IOHIDDeviceRef d
 
 static void removed(void *ctx, IOReturn status, void *sender, IOHIDDeviceRef device) {
     (void)status; (void)sender;
-    if (ctx == &manager) { voice_held = false; enqueue(AU_OFF); }
+    if (ctx == &manager && !detect_au) { voice_held = false; enqueue(AU_OFF); }
     else if (device == mouse) {
         CFRelease(mouse);
         mouse = NULL;
@@ -80,35 +80,41 @@ static void pump(int ms) {
     @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, ms / 1000.0, true); }
 }
 
-static bool start_manager(IOHIDManagerRef *slot, bool exclusive) {
+static bool start_manager(IOHIDManagerRef *slot, bool exclusive, bool passive) {
     IOHIDManagerRegisterDeviceMatchingCallback(*slot, connected, slot);
     IOHIDManagerRegisterDeviceRemovalCallback(*slot, removed, slot);
     IOHIDManagerScheduleWithRunLoop(*slot, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    // Matching notifications don't need an open device or input reports.
+    if (passive) return true;
     IOReturn result = IOHIDManagerOpen(*slot, exclusive ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone);
     if (result) fprintf(stderr, "knurl: %s unavailable (%#x); check Input Monitoring and other remappers\n",
                         exclusive ? "AU05" : "MX Master 4", result);
     return !result;
 }
 
-bool kn_start(bool monitor, bool keypad, bool mx4) {
+bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
     @autoreleasepool {
         reset_bus();
-        if (!monitor && !CGPreflightPostEventAccess()) {
+        detect_au = discover && !keypad;
+        detect_mx = discover && !mx4;
+        if (!monitor && (keypad || mx4) && !CGPreflightPostEventAccess()) {
             fprintf(stderr, "knurl: shortcut output needs Accessibility for the launching app in Privacy & Security\n");
             return false;
         }
         bool ok = false;
-        if (keypad) {
+        if (keypad || detect_au) {
             manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
             if (!manager) return false;
             NSDictionary *match = @{ @kIOHIDVendorIDKey: @(AU_VENDOR), @kIOHIDProductIDKey: @(AU_PRODUCT),
                                      @kIOHIDPrimaryUsagePageKey: @(kHIDPage_Consumer) };
             IOHIDManagerSetDeviceMatching(manager, (__bridge CFDictionaryRef)match);
-            IOHIDManagerRegisterInputReportCallback(manager, keyboard_report, NULL);
-            IOHIDManagerRegisterInputValueCallback(manager, input, NULL);
-            ok = start_manager(&manager, true);
+            if (keypad) {
+                IOHIDManagerRegisterInputReportCallback(manager, keyboard_report, NULL);
+                IOHIDManagerRegisterInputValueCallback(manager, input, NULL);
+            }
+            ok = start_manager(&manager, true, detect_au);
         }
-        if (mx4) {
+        if (mx4 || detect_mx) {
             mouse_manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
             if (!mouse_manager) return ok;
             // Match the HID++ collection only. Never seize the pointing device.
@@ -120,8 +126,8 @@ bool kn_start(bool monitor, bool keypad, bool mx4) {
                 }
             }
             IOHIDManagerSetDeviceMatchingMultiple(mouse_manager, (__bridge CFArrayRef)matches);
-            IOHIDManagerRegisterInputReportCallback(mouse_manager, mouse_report, NULL);
-            ok = start_manager(&mouse_manager, false) || ok;
+            if (mx4) IOHIDManagerRegisterInputReportCallback(mouse_manager, mouse_report, NULL);
+            ok = start_manager(&mouse_manager, false, detect_mx) || ok;
         }
         return ok;
     }
