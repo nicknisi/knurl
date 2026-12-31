@@ -14,7 +14,7 @@ static void inspect(CGEventTapLocation tap, CGEventRef event) {
 #include "../native/mac.m"
 
 int main(void) {
-    assert(au_send(232));
-    assert(au_send(-232));
+    assert(kn_send(232));
+    assert(kn_send(-232));
     assert(posts == 2);
 }

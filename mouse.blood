@@ -1,0 +1,208 @@
+namespace knurl
+
+// Order of the first six names must match MX_CIDS. Wheel and gesture directions are pulses.
+priv const MX_BASE: u64 = 300
+priv const MX_KEYS: Vec<str> = [
+    "middle", "back", "forward", "gesture", "shift", "actions",
+    "wheelup", "wheeldown", "thumbleft", "thumbright",
+    "gestureup", "gesturedown", "gestureleft", "gestureright",
+]
+priv const MX_CIDS: Vec<u64> = [0x52, 0x53, 0x56, 0xc3, 0xc4, 0x1a0]
+
+priv struct Restore { feature: u8, function: u8, data: Vec<u8> }
+priv struct Mouse {
+    controls: u8 = 0
+    wheel: u8 = 0
+    thumb: u8 = 0
+    mask: u64 = 0
+    down: u64 = 0
+    gestures: bool = false
+    dx: i64 = 0
+    dy: i64 = 0
+    scale: i64 = 1
+    remainder: i64 = 0
+    restore: Vec<Restore> = []
+}
+
+priv fn bindings(config: Config) -> u64 {
+    let mask: u64 = 0
+    for i in 0..MX_KEYS.len() {
+        let key = MX_KEYS[i]
+        if config.keys.contains(key) || has_override(config, key) { mask |= 1 << i }
+    }
+    mask
+}
+
+priv fn mouse_fallback(i: u64) -> str {
+    match i {
+        0 => "middleclick"
+        1 => "backclick"
+        2 => "forwardclick"
+        6 => "wheelup"
+        7 => "wheeldown"
+        8 => "scrollleft"
+        9 => "scrollright"
+        _ => "none"
+    }
+}
+
+priv fn signed_pair(bytes: Vec<u8>, start: u64) -> i64 {
+    let n = bytes[start].to_i64() * 256 + bytes[start + 1].to_i64()
+    if n < 32768 { n } else { n - 65536 }
+}
+
+priv fn direction(dx: i64, dy: i64) -> i32 {
+    if dx.abs() < 40 && dy.abs() < 40 { return 0 }
+    if dx.abs() > dy.abs() { if dx < 0 { 312 } else { 313 } }
+    else if dy < 0 { 310 } else { 311 }
+}
+
+// Each REPROG_CONTROLS_V4 notification is a snapshot, not a single transition.
+priv fn decode_buttons(mut m: Mouse, packet: Vec<u8>) -> Vec<i32> {
+    let now: u64 = 0
+    for slot in 0..4 {
+        let cid = signed_pair(packet, 4 + slot * 2)
+        for i in 0..MX_CIDS.len() {
+            if cid == MX_CIDS[i].to_i64() { now |= (1 << i) & m.mask }
+        }
+    }
+    let edges = Vec.new<i32>()
+    for i in 0..MX_CIDS.len() {
+        let bit: u64 = 1 << i
+        if ((now ^ m.down) & bit) == 0 { continue }
+        let pressed = (now & bit) != 0
+        let id = (MX_BASE + i).to_i32()
+        if i == 3 && m.gestures {
+            if !pressed {
+                let swipe = direction(m.dx, m.dy)
+                if swipe == 0 { edges.push(id); edges.push(-id) }
+                else { edges.push(swipe) }
+            }
+            m.dx = 0
+            m.dy = 0
+        } else { edges.push(if pressed { id } else { -id }) }
+    }
+    m.down = now
+    edges
+}
+
+priv fn mouse_events(mut m: Mouse, p: Vec<u8>) -> Vec<i32> {
+    if p.len() != 20 || p[0] != 0x11 || (p[1] != 0 && p[1] != 255) || p[2] == 0 { return [] }
+    if p[2] == m.controls {
+        if p[3] == 0 { return decode_buttons(mut m, p) }
+        if p[3] == 0x10 && m.gestures && (m.down & 8) != 0 {
+            m.dx += signed_pair(p, 4)
+            m.dy += signed_pair(p, 6)
+        }
+    }
+    if p[3] != 0 { return [] }
+    if p[2] == m.wheel {
+        m.remainder += signed_pair(p, 5)
+        let ticks = m.remainder / m.scale
+        m.remainder %= m.scale
+        return Vec.filled<i32>(std.num.min(ticks.abs().to_u64(), 64), if ticks > 0 { 306 } else { 307 })
+    }
+    if p[2] == m.thumb {
+        let delta = signed_pair(p, 4)
+        if delta != 0 { return [if delta < 0 { 308 } else { 309 }] }
+    }
+    []
+}
+
+@derive(Copy)
+priv struct Refused { feature: u64 }
+priv fn request(index: u8, function: u8, data: Vec<u8>) -> Vec<u8> needs { Native } fails { Refused } {
+    let reply = Vec.filled<u8>(16, 0)
+    if !Native.request(index, function, data, mut reply) { fail Refused { feature: index.to_u64() } }
+    reply
+}
+
+// Feature indices vary with firmware. Never treat an unsupported feature (zero) as ROOT.
+priv fn feature(number: u64) -> u8 needs { Native } fails { Refused } {
+    let result = request(0, 0, [(number / 256).to_u8(), (number % 256).to_u8()])?
+    if result[0] == 0 { fail Refused { feature: number } }
+    result[0]
+}
+
+priv fn setting(bits: u8, mask: u8, value: Option<bool>) -> u8 {
+    if value is .Some(on) { return if on { bits | mask } else { bits & (255 - mask) } }
+    bits
+}
+
+priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native } fails { Refused } {
+    m.mask = if monitor { 0x3fff } else { bindings(c) }
+    m.gestures = (m.mask & 0x3c00) != 0
+    if m.gestures { m.mask |= 8 }
+    if c.dpi is .Some(dpi) {
+        request(feature(0x2201)?, 3, [0, (dpi / 256).to_u8(), (dpi % 256).to_u8()])?
+    }
+    if c.wheel_mode.is_some() || c.smartshift.is_some() {
+        let mode: u8 = match c.wheel_mode ?? "" { "free" => 1, "ratchet" => 2, _ => 0 }
+        let speed = c.smartshift ?? 0
+        request(feature(0x2111)?, 2, [mode, if speed == 50 { 255 } else { speed.to_u8() }, 0])?
+    }
+    if c.haptics is .Some(level) {
+        let idx = feature(0x19b0)?
+        let old = request(idx, 1, [])?
+        request(idx, 2, [setting(old[0], 1, .Some(level > 0)), if level == 0 { old[1] } else { level.to_u8() }])?
+    }
+    let vertical = (m.mask & 0xc0) != 0
+    if vertical || c.invert_wheel.is_some() || c.hi_res.is_some() {
+        let idx = feature(0x2121)?
+        let old = request(idx, 1, [])?
+        let mode = setting(setting(old[0], 4, c.invert_wheel), 2, c.hi_res)
+        if vertical {
+            if (old[0] & 1) != 0 { fail Refused { feature: 0x2121 } }
+            m.wheel = idx
+            if (mode & 2) != 0 {
+                let caps = request(idx, 0, [])?
+                m.scale = std.num.max(1, caps[0].to_i64())
+            }
+            m.restore.push(Restore { feature: idx, function: 2, data: [mode] })
+        }
+        request(idx, 2, [if vertical { mode | 1 } else { mode }])?
+    }
+    let horizontal = (m.mask & 0x300) != 0
+    if horizontal || c.invert_thumb.is_some() {
+        let idx = feature(0x2150)?
+        let old = request(idx, 1, [])?
+        let invert = setting(old[1], 1, c.invert_thumb)
+        if horizontal {
+            if old[0] != 0 { fail Refused { feature: 0x2150 } }
+            m.thumb = idx
+            m.restore.push(Restore { feature: idx, function: 2, data: [0, invert] })
+        }
+        request(idx, 2, [if horizontal { 1 } else { old[0] }, invert])?
+    }
+    if (m.mask & 63) == 0 { return }
+    m.controls = feature(0x1b04)?
+    for i in 0..MX_CIDS.len() {
+        if (m.mask & (1 << i)) == 0 { continue }
+        let cid = MX_CIDS[i]
+        let hi = (cid / 256).to_u8()
+        let lo = (cid % 256).to_u8()
+        let old = request(m.controls, 2, [hi, lo])?
+        if old[0] != hi || old[1] != lo || (old[2] & 0x11) != 0 { fail Refused { feature: cid } }
+        // Change only transient diversion bits. Restore even on a lost acknowledgement.
+        let raw = i == 3 && m.gestures
+        m.restore.push(Restore { feature: m.controls, function: 3, data: [hi, lo, if raw { 0x22 } else { 2 }] })
+        request(m.controls, 3, [hi, lo, if raw { 0x33 } else { 3 }])?
+    }
+}
+
+priv fn restore_mouse(m: Mouse) needs { Native, std.sys.Stdio } {
+    let reply = Vec.filled<u8>(16, 0)
+    for change in m.restore {
+        if !Native.request(change.feature, change.function, change.data, mut reply) {
+            std.sys.Stdio.eprintln("knurl: MX restore not acknowledged; power-cycle the mouse if necessary")
+        }
+    }
+}
+
+priv fn describe_mouse() needs { Native, std.sys.Stdio } fails { Refused } {
+    let controls = feature(0x1b04)?
+    let count = request(controls, 0, [])?
+    let dpi = request(feature(0x2201)?, 2, [0])?
+    let battery = request(feature(0x1004)?, 1, [])?
+    std.sys.Stdio.eprintln("MX Master 4: ${count[0]} controls, ${signed_pair(dpi, 1)} DPI, battery ${battery[0]}%")
+}

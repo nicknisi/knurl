@@ -1,0 +1,105 @@
+namespace knurlgui
+
+test "round trip both devices without losing extensions or adding hardware defaults" {
+    let cfg = parse(r#"{"au05":{"keys":{"voice":"fn"},"apps":{"term":{"ctrl+c":"exec:echo hello"}}},"mx4":{"dpi":1600,"invert_thumb":false,"extra":[1,2]},"misc":123456789123456789123456789}"#)?
+    assert problem(cfg) == ""
+    cfg.devices[1].profiles[0].rows.push(Binding { input: "back", action: "mod+leftbracket" })
+    cfg.settings[0] = ""
+    cfg.settings[3] = "free"
+    let again = parse(render(cfg)?)?
+    assert problem(again) == ""
+    assert again.devices[0].profiles[1].rows[0].action == "exec:echo hello"
+    assert again.devices[1].profiles[0].rows[0].input == "back"
+    assert again.settings[3] == "free" && again.settings[5] == "false"
+    assert !again.devices[1].fields.contains("dpi") && !again.devices[1].fields.contains("hi_res")
+    assert again.devices[1].fields.contains("extra")
+    assert (again.root.lookup("misc") ?? "") == "123456789123456789123456789"
+}
+
+test "reject ambiguous files and incomplete drafts" {
+    for raw in ["", "[]", "{} {}", r#"{"keys":{}}"#, r#"{"au05":null}"#, r#"{"mx4":{},"mx4":{}}"#, r#"{"au05":{"keys":{"voice":"fn","voice":"mic"}}}"#] {
+        let result: Option<Config> = try parse(raw)
+        assert result.is_none()
+    }
+    let cfg = parse("{}")?
+    for i in 0..2 { cfg.devices[1].profiles[0].rows.push(Binding { input: "back", action: "middleclick" }) }
+    assert problem(cfg).contains("duplicate")
+}
+
+test "validate chords and optional setting ranges" {
+    assert !chord("shift+ctrl+x", false) && !chord("ctrl+", true)
+    assert action_ok("scrollright") && !action_ok("exec:")
+    assert setting_ok(0, "") && setting_ok(0, "8000") && !setting_ok(0, "225")
+    assert !setting_ok(1, "0") && !setting_ok(1, "51") && setting_ok(2, "0")
+    assert !setting_ok(2, "101") && !setting_ok(3, "auto") && !setting_ok(4, "null")
+}
+
+test "only Save writes and external changes block replacement" {
+    provide { std.sys.MemFs } {
+        let path = "/knurl/config.json"
+        let s = start(path)
+        assert !s.locked
+        update(mut s, .Select { device: 1 })
+        update(mut s, .Setting { index: 0, value: "1600" })
+        update(mut s, .Validate)
+        assert !s.error && !std.sys.Fs.exists(path)?
+        update(mut s, .Save)
+        assert !s.error && start(path).cfg.settings[0] == "1600"
+        std.sys.write_text(path, "not JSON")?
+        update(mut s, .Save)
+        assert s.error
+        let bad = start(path)
+        assert bad.locked
+        update(mut bad, .Save)
+        assert std.sys.Fs.read_text(path)? == "not JSON"
+    }
+}
+
+test "edit an app override, catch duplicates and keep defaults independent" {
+    provide { std.sys.MemFs } {
+        let s = start("/config.json")
+        update(mut s, .AddApp)
+        update(mut s, .Rename { value: "com.apple.Terminal" })
+        update(mut s, .AddRow)
+        update(mut s, .Input { index: 0, value: "voice" })
+        update(mut s, .Action { index: 0, value: "fn" })
+        update(mut s, .AddApp)
+        update(mut s, .Rename { value: "com.apple.Terminal" })
+        update(mut s, .Save)
+        assert s.error && !std.sys.Fs.exists(s.path)?
+        update(mut s, .DropApp)
+        update(mut s, .Save)
+        let opened = start(s.path)
+        assert !opened.locked && opened.cfg.devices[0].profiles[0].rows.is_empty()
+        assert opened.cfg.devices[0].profiles[1].rows[0].action == "fn"
+        assert !opened.cfg.root.contains("mx4")
+    }
+}
+
+test "unsupported hardware fields and mapping types stay read only" {
+    provide { std.sys.MemFs } {
+        let path = "/config.json"
+        for body in [r#"{"dpi":225}"#, r#"{"hi_res":null}"#, r#"{"wheel_mode":"auto"}"#, r#"{"keys":{"shift":1}}"#, r#"{"keys":{"unknown":"fn"}}"#] {
+            let raw = "{\"mx4\":$body}"
+            std.sys.write_text(path, raw)?
+            let s = start(path)
+            assert s.locked
+            update(mut s, .Save)
+            assert std.sys.Fs.read_text(path)? == raw
+        }
+    }
+}
+
+test "save updates the dotfile without replacing its link" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/dotfile", r#"{"mx4":{"dpi":800}}"#)?
+        std.sys.Fs.symlink("/dotfile", "/config.json")?
+        let s = start("/config.json")
+        assert !s.locked && s.path == "/dotfile"
+        update(mut s, .Setting { index: 0, value: "1200" })
+        update(mut s, .Save)
+        assert !s.error
+        assert std.sys.Fs.read_link("/config.json")? == "/dotfile"
+        assert start("/config.json").cfg.settings[0] == "1200"
+    }
+}

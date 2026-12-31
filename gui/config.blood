@@ -1,0 +1,107 @@
+namespace knurlgui
+
+priv const DEVICES: Vec<str> = ["au05", "mx4"]
+priv const SETTINGS: Vec<str> = ["dpi", "smartshift", "haptics", "wheel_mode", "invert_wheel", "invert_thumb", "hi_res"]
+priv const MX_INPUTS: str = "middle back forward gesture shift actions wheelup wheeldown thumbleft thumbright gestureup gesturedown gestureleft gestureright"
+
+priv struct Binding { input: str = "", action: str = "" }
+priv struct Profile { name: str = "", rows: Vec<Binding> = [] }
+priv struct Device {
+    profiles: Vec<Profile> = [Profile {}]
+    selected: u64 = 0
+    fields: Map<str, str> = Map.new()
+}
+priv struct Config {
+    root: Map<str, str> = Map.new()
+    devices: Vec<Device> = [Device {}, Device {}]
+    settings: Vec<str> = Vec.filled(7, "")
+}
+priv struct Invalid { why: str }
+
+// Keep unedited JSON as raw values, including numbers outside machine precision.
+priv fn members(raw: str) -> Map<str, str> fails { std.json.Bad, Invalid } {
+    let c = std.json.Cursor.new(raw)
+    let out = Map.new<str, str>()
+    while c.next_field()? is .Some(f) {
+        let key = std.json.key_str(f.key_raw)?
+        if out.contains(key) { fail Invalid { why: "Duplicate field: $key" } }
+        out.insert(key.clone(), std.text.from_utf8_slice(f.value.raw()?) ?? "")
+    }
+    if !c.at_end() { fail Invalid { why: "Unexpected trailing data" } }
+    out
+}
+
+priv fn profile(name: str, raw: str) -> Profile fails { std.json.Bad, Invalid } {
+    let p = Profile { name: name.clone() }
+    let fields = members(raw)?
+    for input in fields.keys_view() {
+        let action = std.json.decode<str>(fields.lookup(input) ?? "")?
+        p.rows.push(Binding { input: input.clone(), action })
+    }
+    p
+}
+
+priv fn parse(raw: str) -> Config fails { std.json.Bad, Invalid } {
+    let cfg = Config { root: members(raw)? }
+    if cfg.root.contains("keys") || cfg.root.contains("apps") ||
+        (cfg.root.len() > 0 && !cfg.root.contains("au05") && !cfg.root.contains("mx4")) {
+        fail Invalid { why: "Expected a device configuration (au05 or mx4)" }
+    }
+    for i in 0..DEVICES.len() {
+        let .Some(body) = cfg.root.lookup(DEVICES[i]) else { continue }
+        let fields = members(body)?
+        let profiles: Vec<Profile> = [profile("", fields.lookup("keys") ?? "{}")?]
+        let apps = members(fields.lookup("apps") ?? "{}")?
+        for app in apps.keys_view() { profiles.push(profile(app, apps.lookup(app) ?? "")?) }
+        if i == 1 {
+            for j in 0..SETTINGS.len() {
+                let .Some(value) = fields.lookup(SETTINGS[j]) else { continue }
+                cfg.settings[j] = if j == 3 { std.json.decode<str>(value)? } else { value.clone() }
+                if cfg.settings[j] == "" { fail Invalid { why: "Empty wheel mode" } }
+            }
+        }
+        cfg.devices[i] = Device { profiles, fields }
+    }
+    cfg
+}
+
+priv fn object(fields: Map<str, str>) -> str {
+    let pairs = Vec.new<str>()
+    for key in fields.keys_view() {
+        let value = fields.lookup(key) ?? ""
+        pairs.push("${std.json.encode(key)}: $value")
+    }
+    "{${std.text.join(pairs, ",")}}"
+}
+
+priv fn mappings(p: Profile) -> str {
+    let pairs = Map.new<str, str>()
+    for row in p.rows { pairs.insert(row.input.clone(), row.action.clone()) }
+    std.json.encode(pairs)
+}
+
+// Only called after validation: rows and app names are unique at this point.
+priv fn render(cfg: Config) -> str fails { std.json.Bad } {
+    let root = cfg.root.clone()
+    for i in 0..DEVICES.len() {
+        let fields = cfg.devices[i].fields.clone()
+        let profiles = cfg.devices[i].profiles
+        if fields.contains("keys") || !profiles[0].rows.is_empty() { fields.insert("keys", mappings(profiles[0])) }
+        if fields.contains("apps") || profiles.len() > 1 {
+            let apps = Map.new<str, str>()
+            for j in 1..profiles.len() { apps.insert(profiles[j].name.clone(), mappings(profiles[j])) }
+            fields.insert("apps", object(apps))
+        }
+        if i == 1 {
+            for j in 0..SETTINGS.len() {
+                let key = SETTINGS[j]
+                let value = cfg.settings[j]
+                if value == "" { fields.remove(key) }
+                else { fields.insert(key.clone(), if j == 3 { std.json.encode(value) } else { value.clone() }) }
+            }
+        }
+        if root.contains(DEVICES[i]) || fields.len() > 0 { root.insert(DEVICES[i].clone(), object(fields)) }
+    }
+    let pretty = std.json.format_pretty(object(root))?
+    "$pretty\n"
+}

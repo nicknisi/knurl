@@ -1,0 +1,74 @@
+namespace knurl
+
+priv fn event_frame(index: u8, kind: u8, bytes: Vec<u8>) -> Vec<u8> {
+    let p: Vec<u8> = [0x11, 0xff, index, kind]
+    for b in bytes { p.push(b) }
+    while p.len() < 20 { p.push(0) }
+    p
+}
+
+test "one file separates AU05 and MX Master 4 per-app wheel actions" {
+    let d = std.json.decode<Devices>(r#"{"au05":{"keys":{"wheelup":"left"}},"mx4":{"keys":{"wheelup":"right"},"apps":{"term":{"middle":"ctrl+c","wheelup":"home"}},"dpi":8000,"haptics":0,"hi_res":false}}"#)?
+    let au = d.au05 ?? Config {}
+    let mx = d.mx4 ?? Config {}
+    assert problem(names(), mx, true) == ""
+    assert bindings(mx) == 65
+    assert has_override(mx, "middle") && !has_override(mx, "back")
+    assert resolve(mx, "term", "wheelup") == "home"
+    assert resolve(mx, "", "wheelup") == "right"
+    assert resolve(au, "term", "wheelup") == "left"
+    assert resolve(mx, "", "middle", mouse_fallback(0)) == "middleclick"
+    assert mx.haptics == .Some(0)
+    assert mx.hi_res == .Some(false)
+}
+
+test "reject unsupported buttons and unsafe mouse ranges before opening hardware" {
+    for json in [r#"{"dpi":8100}"#, r#"{"dpi":201}"#, r#"{"smartshift":0}"#, r#"{"smartshift":51}"#,
+                 r#"{"haptics":101}"#, r#"{"wheel_mode":"oops"}"#, r#"{"keys":{"left":"none"}}"#] {
+        let cfg = std.json.decode<Config>(json)?
+        assert problem(names(), cfg, true) != ""
+    }
+    assert problem(names(), Config { dpi: .Some(800) }) != ""
+    assert setting(0x83, 4, .Some(true)) == 0x87
+    assert setting(0x87, 2, .Some(false)) == 0x85
+    assert setting(0x87, 2, .None) == 0x87
+}
+
+test "HID++ snapshots preserve simultaneous presses and ignore command replies" {
+    let m = Mouse { controls: 13, mask: 63 }
+    assert mouse_events(mut m, event_frame(13, 0, [0, 0x53, 1, 0xa0])) == [301, 305]
+    assert mouse_events(mut m, event_frame(13, 0, [1, 0xa0, 0, 0x53])).is_empty()
+    assert mouse_events(mut m, event_frame(13, 0x31, [])).is_empty()
+    assert mouse_events(mut m, [0x11, 0, 13, 0]).is_empty()
+    assert mouse_events(mut m, event_frame(13, 0, [1, 0xa0])) == [-301]
+    assert mouse_events(mut m, event_frame(13, 0, [])) == [-305]
+}
+
+test "raw XY distinguishes a gesture tap from a directional swipe" {
+    let m = Mouse { controls: 13, mask: 8, gestures: true }
+    assert mouse_events(mut m, event_frame(13, 0, [0, 0xc3])).is_empty()
+    assert mouse_events(mut m, event_frame(13, 0x10, [0, 2, 0xff, 0xb0])).is_empty()
+    assert mouse_events(mut m, event_frame(13, 0, [])) == [310]
+    assert mouse_events(mut m, event_frame(13, 0, [0, 0xc3])).is_empty()
+    assert mouse_events(mut m, event_frame(13, 0, [])) == [303, -303]
+}
+
+test "high resolution wheel accumulates steps, thumb wheel keeps direction" {
+    let m = Mouse { wheel: 18, thumb: 19, scale: 8 }
+    assert mouse_events(mut m, event_frame(18, 0, [0, 0, 3])).is_empty()
+    assert mouse_events(mut m, event_frame(18, 0, [0, 0, 13])) == [306, 306]
+    assert mouse_events(mut m, event_frame(18, 0, [0, 255, 248])) == [307]
+    assert mouse_events(mut m, event_frame(19, 0, [255, 254])) == [308]
+    assert mouse_events(mut m, event_frame(19, 0, [0, 1])) == [309]
+}
+
+test "MX holds share output counts with the AU05; scroll clicks release immediately" {
+    let state = State {}
+    assert press(mut state, 1, [224]) == [224]
+    assert press(mut state, 300, [224, 4]) == [4]
+    assert release(mut state, 1).is_empty()
+    assert release(mut state, 300) == [-4, -224]
+    assert press(mut state, 306, [260]) == [260, -260]
+    assert press(mut state, 303, [258]) == [258]
+    assert release(mut state, 303).is_empty()
+}

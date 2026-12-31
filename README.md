@@ -1,109 +1,157 @@
-# au05
+# Knurl
 
-A small, foreground manager for the **Ulanzi AU05 Vibe Key USB receiver** (USB `fff1:00dd`). No Ulanzi Studio, background web server, or cloud account. Blood handles configuration, app profiles and key state. Small Objective-C and C adapters connect to the OS.
+A small peripheral manager for macOS and Linux, written in [Blood](https://blood-lang.org/). One background process handles the **Ulanzi AU05 Vibe Key** and **Logitech MX Master 4**. A separate native Blood editor writes the same JSON file you can keep in your dotfiles. No browser, account, vendor software or network service is required at runtime.
 
-The receiver is already a USB microphone. `au05 mic` changes the system default input; it doesn't record or transcribe anything. Apps with their own audio settings may still need you to select **AU05**. For dictation, set your existing speech app's hold-to-talk shortcut to match an output below.
+**Hardware status:** AU05 control reports and hold-to-talk were tested on macOS. MX Master 4 support is experimental, tested against HID++ replay fixtures, **not yet on a physical mouse**. Use direct Bluetooth. Bolt, Flow, the graphical Actions Ring and firmware management are not implemented. Knurl can map the Actions Ring button to a shortcut. Primary clicks and cursor motion stay with the OS.
 
-This remaps the keyboard and wheel events from the device's last offline preset. It does not program firmware, lights, noise reduction or Bluetooth. [Ulanzi's guide](https://docs.ulanzistudio.com/vibekey/en/au05/) says macOS Fn is unavailable offline. On the tested AU05, the mic key still sent a distinctive USB keyboard report. The manager recognizes it as the input-only name `voice`, not as a system Fn key.
+## Quick start
 
-## Try it
-
-Connect the USB receiver, wake the keypad and close other remappers. Use the executable built for your machine. Run from this directory:
+Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git and Make. On macOS use Apple Silicon, macOS 15+ and Xcode Command Line Tools. On Linux use glibc, Clang 19+, libc and Linux development headers. For the optional Linux editor see [renderer dependencies](gui/README.md#linux-renderer).
 
 ```sh
-./au05 monitor
+gh repo clone nicknisi/knurl
+cd knurl
+make daemon                         # no GUI dependencies
+./knurl check example.json           # no hardware access
+./knurl probe                        # read-only MX Master 4 queries over Bluetooth
 ```
 
-Press K1 (voice), K2 (confirm), K3 (cancel), then press and turn the knob. **Monitor captures the AU05 exclusively** and prints inputs and app IDs without running actions. It doesn't capture your normal keyboard. Use Ctrl+C on that keyboard to stop. For a chord, use the complete name on the last down line (for example, `meta+h`, not just `meta`). Check for a matching up event before using hold-to-talk.
+Check [permissions](#permissions) before running. Stop any previous AU05 manager and quit Options+ or other mouse remappers first. Do not run Knurl as root.
 
 ```sh
-./au05 check example.json    # validates without touching hardware
-./au05 mic                   # optional, changes the default input until you change it back
-./au05 run example.json      # Ctrl+C to stop
-```
-
-Test in a scratch document first. On the tested receiver these were the inputs and the starter actions:
-
-| Control | JSON input | Starter action |
-| --- | --- | --- |
-| Mic / K1 | `voice` | Hold Fn |
-| ✓ / K2 | `enter` | Enter |
-| × / K3 | `ctrl+c` | Ctrl+C |
-| Knob press | `ctrl+rightbracket` | Ctrl+] |
-| Clockwise | `wheeldown` | Scroll down |
-| Counterclockwise | `wheelup` | Scroll up |
-
-For Hex on macOS, set the dictation shortcut to **Fn**, mode to **Hold**, and microphone to **AU05** in Hex. The `fn` action sends a modifier press and release; it does not select the audio input. Hex's microphone preference overrides the system default. On Linux, `fn` emits `KEY_FN`; if your desktop doesn't support it, choose a regular shortcut instead.
-
-Presses hold the chosen shortcut until release, even when focus changes. Each wheel step is handled separately. Unbound inputs are suppressed. Exit to restore normal offline behavior. Restart after disconnecting or editing the file.
-
-## Dotfiles
-
-```sh
-dir="${XDG_CONFIG_HOME:-$HOME/.config}/au05"
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/knurl"
 mkdir -p "$dir"
-cp -n example.json "$dir/config.json"   # or symlink your dotfile here
-./au05 check
-./au05 run
+cp -n example.json "$dir/config.json"    # or symlink your dotfile here
+./knurl check
+./knurl run                              # stop with Ctrl+C
 ```
 
-Edit JSON directly or open [editor.html](editor.html) locally. It starts with the example, not your installed config. Use **Open JSON** to load your file. Download, review and place the new file in your dotfiles, then run `au05 check` before restarting. The editor does not run actions or contact the manager.
+The [starter profile](example.json) binds shortcuts, not DPI or wheel settings. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other. To use just one device, omit the other section.
+
+## Native editor
+
+```sh
+make gui
+./gui/knurlgui                           # or ./gui/knurlgui path/to/config.json
+```
+
+Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs actions. Close it when done. The daemon doesn't load the UI or graphics libraries.
+
+`make install` installs both executables as `~/.local/bin/knurl` and `~/.local/bin/knurl-gui` without changing your config or login settings. For the daemon alone, install the built `knurl` binary wherever you keep user commands.
+
+## Start at login
+
+After installing and checking your default configuration:
+
+```sh
+knurl login on
+knurl login status
+knurl login off      # undo
+```
+
+These commands manage only your account's startup entry. Changes take effect on the next graphical login. They do not start, stop or replace a current session. Knurl records the absolute executable and config paths. Run `login on` again if you move either. Use an installed binary, not `blood run`. A desktop login may have a different PATH from your shell, so prefer absolute paths for custom actions.
+
+- macOS: `~/Library/LaunchAgents/com.github.nicknisi.knurl.plist`. A LaunchAgent may need permissions separately from your terminal.
+- Linux: `$XDG_CONFIG_HOME/autostart/knurl.desktop` (default `~/.config/autostart`). Requires an XDG Autostart desktop. For a standalone compositor, use its login command to run `knurl run` instead.
+
+## Bindings
+
+Each device has its own `keys` and optional `apps` object. App bindings override individual defaults, not the entire profile. Use `knurl app` or the monitor to find exact, case-sensitive IDs. A held shortcut releases its original keys even when you change focus. An app override changes shortcuts only, not hardware settings.
 
 ```json
 {
-  "keys": {
-    "voice": "fn",
-    "enter": "enter",
-    "ctrl+c": "esc",
-    "ctrl+rightbracket": "mod+r",
-    "wheelup": "wheelup",
-    "wheeldown": "wheeldown"
+  "au05": {
+    "keys": {
+      "voice": "fn", "enter": "enter", "ctrl+c": "ctrl+c",
+      "ctrl+rightbracket": "mod+r", "wheelup": "wheelup", "wheeldown": "wheeldown"
+    },
+    "apps": { "com.apple.Terminal": { "ctrl+rightbracket": "meta+t" } }
   },
-  "apps": {
-    "com.apple.Terminal": { "enter": "ctrl+c" },
-    "firefox": { "enter": "mod+l" }
+  "mx4": {
+    "keys": {
+      "back": "mod+leftbracket", "forward": "mod+rightbracket",
+      "actions": "mod+space", "gesture": "mod+tab",
+      "gestureleft": "ctrl+left", "gestureright": "ctrl+right"
+    },
+    "apps": { "firefox": { "back": "alt+left", "forward": "alt+right" } },
+    "dpi": 1600, "smartshift": 20, "wheel_mode": "ratchet", "haptics": 50
   }
 }
 ```
 
-Inputs depend on your preset. The starter also handles `meta+h` and `rightalt` for voice, `esc` for cancel and `backspace` for knob press (reload, or a new tab in the example profiles). Confirm yours with `monitor`. A standalone modifier mapping fires immediately, even if it starts a longer chord.
+- Keyboard: lowercase letters, digits, `f1` through `f20`, arrows, `enter`, `esc`, `backspace`, `tab`, `space`, `home`, `end`, `delete`, `pageup`, `pagedown` and the punctuation names in [mapping.blood](mapping.blood). Physical US key positions, not localized text.
+- Chords: `ctrl+shift+p`, `mod+r`, etc. Input modifiers are ordered `ctrl shift alt meta rightctrl rightshift rightalt rightmeta`. On Mac, Alt is Option and Meta is Command. Output-only `mod` means Command on Mac and Ctrl on Linux. `fn` is a standalone output, not a chord prefix.
+- Mouse actions: `middleclick`, `backclick`, `forwardclick`, `wheelup`, `wheeldown`, `scrollleft`, `scrollright`. Wheel movements are taps, not held keys.
+- Other actions: `none` suppresses an input. `mic` selects the AU05 as the system default input. `exec:program` runs a trusted executable by path or PATH name. No shell, arguments or tilde expansion. Use a quick script: the event loop waits for it with a two-second timeout. **Only load configs you trust.**
 
-- Use lowercase letters, digits, `f1` to `f20`, arrows (`left`, `right`, `up`, `down`), `enter`, `esc`, `backspace`, `tab`, `space`, `home`, `end`, `delete`, `pageup`, `pagedown`, or the punctuation names in [mapping.blood](mapping.blood). Names refer to US **physical positions**, not localized characters.
-- Combine modifiers in input order: `ctrl`, `shift`, `alt`, `meta`, `rightctrl`, `rightshift`, `rightalt`, `rightmeta`, then the key. Example: `ctrl+shift+p`. On Mac, alt is Option and meta is Command. Output-only `mod` is Command on Mac, Ctrl on Linux.
-- `wheelup` and `wheeldown` can be inputs or outputs on their own. Other actions: `mic` selects the AU05, `none` suppresses an input, `exec:my-script` runs a single trusted executable by path or PATH name. No shell, arguments or tilde expansion. Use a quick script: the event loop waits for it, with a two-second timeout. **Never run as root or load untrusted configs.**
-- `apps` is optional. Its keys are case-sensitive. Run `au05 app` for the current ID or switch windows during `au05 monitor`. Missing overrides fall back to `keys`. Without profiles, `run` doesn't query the foreground app.
+### AU05 Vibe Key
 
-## Platforms and permissions
+Use the USB receiver (`fff1:00dd`) and wake the keypad. `knurl monitor au05` captures the keypad exclusively and prints your inputs without performing actions. Use Ctrl+C on another keyboard to exit. Unbound keypad inputs are suppressed while running. For a chord, use the full name from the last down line. A standalone modifier mapping also fires if it starts a longer chord.
 
-**macOS** (Apple Silicon, macOS 15+): under System Settings > Privacy & Security, Input Monitoring is required for capture. Shortcut output also needs Accessibility (called **System & App Protection Override** on macOS 27.3). When run from a terminal, macOS may attribute access to its host, such as Rex Server.app. That permission extends beyond this utility. Limit access to the apps you need if offered **Choose Apps**. Restart after granting access. App IDs are bundle identifiers. CoreAudio selects an input whose name contains AU05.
+| Control | Observed input |
+| --- | --- |
+| Voice / K1 | `voice` |
+| Confirm / K2 | `enter` |
+| Cancel / K3 | `ctrl+c` |
+| Knob press | `ctrl+rightbracket` |
+| Clockwise / counterclockwise | `wheeldown` / `wheelup` |
 
-**Linux** (glibc): the logged-in user needs read access to the receiver's evdev nodes for capture and write access to `/dev/uinput` for output. Load the `uinput` kernel module if needed. Do not grant world access or add yourself to the entire input group just for this. On a systemd-logind desktop, an administrator can grant access to the receiver with a rule such as `/etc/udev/rules.d/70-au05.rules`, reload udev rules and reconnect:
+Inputs depend on the last offline preset. Knurl recognizes the special K1 report even though macOS discards it as a regular key. It doesn't program the device, lights or Bluetooth firmware. Old AU05-only JSON with top-level `keys` and `apps` still works in the CLI; wrap it in `{"au05": ...}` for the editor.
+
+The microphone is a standard USB audio input. Run `knurl mic` to change the system default until you change it back. Knurl never records or transcribes. For **Hex**, select **AU05** inside Hex and choose **Fn**, **Hold**. App preferences can override the system default. On Linux, `fn` emits `KEY_FN`; if unsupported, bind another shortcut.
+
+### MX Master 4
+
+Knurl uses HID++ 2.0 directly over Bluetooth (`046d:b042`, also matches `046d:b048`). It resolves feature indexes from the device rather than assuming a firmware layout.
+
+| Input | Control |
+| --- | --- |
+| `middle`, `back`, `forward` | Wheel click and side buttons |
+| `shift` | Wheel mode button (not keyboard Shift) |
+| `actions` | Haptic thumb / Actions Ring button |
+| `gesture` | Gesture button |
+| `gestureup`, `gesturedown`, `gestureleft`, `gestureright` | Hold gesture, move, release |
+| `wheelup`, `wheeldown` | Main wheel |
+| `thumbleft`, `thumbright` | Thumb wheel |
+
+Only configured buttons and wheel axes are diverted. An app-only binding also requires diversion. Outside the app, middle/back/forward and wheel actions fall back to synthesized clicks or scrolling. For special buttons, set a default action if you want one. With directional gestures configured, `gesture` fires as a tap on release without a swipe. Use a standalone binding for hold behavior.
+
+Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explicit changes can remain on the device after Knurl exits. Removing a setting isn't a factory reset.
+
+| Field | Values |
+| --- | --- |
+| `dpi` | 200 to 8000, increments of 50 |
+| `smartshift` | 1 to 50 (50 keeps ratchet engaged) |
+| `wheel_mode` | `"free"` or `"ratchet"` |
+| `hi_res`, `invert_wheel`, `invert_thumb` | true or false |
+| `haptics` | 0 disables, 1 to 100 sets intensity |
+
+**First live test:** Quit Options+ and stop Knurl if running. Switch the mouse to this computer. Start with `knurl probe` for the reported control count, DPI and battery. Then `knurl monitor mx4` temporarily diverts programmable controls and both wheels without sending output. Press buttons and turn the wheels. Exit with Ctrl+C, then test `knurl run` in a scratch document. Knurl releases temporary diversions on clean exit. If interrupted by a crash, power-cycle the mouse. Verify your workflow before uninstalling Options+.
+
+## Permissions
+
+**macOS:** In System Settings > Privacy & Security, allow Input Monitoring for capture and Accessibility for output (called System & App Protection Override on macOS 27.3). macOS may attribute access to the launching app. Limit permissions to the apps you need where possible. Restart after changing permissions. Profiles use bundle identifiers.
+
+**Linux:** AU05 capture uses evdev. The special K1 report needs read access to the receiver's hidraw node. MX Master 4 needs read/write access to its Bluetooth hidraw control interface. Output uses `/dev/uinput`. Never grant world access to input devices or run the daemon as root.
+
+On systemd-logind desktops an administrator can grant the active local user device-specific access with `/etc/udev/rules.d/70-knurl.rules`. Reload udev rules and reconnect afterward. Verify the parent attributes on your machine using `udevadm info --attribute-walk`.
 
 ```udev
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="fff1", ATTRS{idProduct}=="00dd", TAG+="uaccess"
 SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="fff1", ATTRS{idProduct}=="00dd", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", KERNELS=="0005:046D:B04[28].*", TAG+="uaccess"
 ```
 
-The `hidraw` rule is only needed for the special `voice` report, which evdev filters out. The manager opens the matching receiver's input-side hidraw node read-only. Without access it warns and keeps regular shortcuts and scrolling available.
+Handle `/dev/uinput` separately under local permissions policy. Anyone with write access can inject input system-wide. For temporary testing an administrator can grant a user-specific ACL with `sudo setfacl -m "u:$USER:rw" /dev/uinput` and remove that grant with `sudo setfacl -x "u:$USER" /dev/uinput`.
 
-Handle `/dev/uinput` separately under your local permissions policy. Anyone with write access can inject input system-wide. For a temporary test, an administrator can grant a user-specific ACL, e.g. `sudo setfacl -m "u:$USER:rw" /dev/uinput` and remove that test grant with `sudo setfacl -x "u:$USER" /dev/uinput`.
+- Audio: `pactl` with JSON support (PulseAudio or PipeWire's PulseAudio compatibility server).
+- X11 profiles: install `xdotool` to look up the foreground process's Linux `comm` name. It isn't needed for output.
+- Wayland: base bindings work via uinput. For profiles set `KNURL_APP` to a trusted executable that prints the foreground app ID. A Sway helper can run `swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .app_id // .window_properties.class // empty'`. Without a helper Wayland uses base bindings. A helper also overrides X11 lookup.
 
-- Audio: `pactl` with JSON support (PulseAudio or PipeWire's PulseAudio compatibility server). Both platforms refuse to switch when the AU05 match is missing or ambiguous.
-- X11 profiles: install `xdotool`; app IDs come from the focused process's Linux `comm` name. No xdotool is needed to send keys.
-- Wayland: base bindings work via uinput. For profiles, point `AU05_APP` at a trusted executable that prints the active app ID. For example, a Sway helper could run `swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .app_id // .window_properties.class // empty'`. Without a helper, Wayland uses base bindings. A helper also overrides X11 detection.
+## Development
 
-## Build
+`make test` builds both binaries and runs Blood checks, lint, native event tests, isolated login tests and a simulated HID++ session covering feature discovery, button holds, gestures, high-resolution scrolling, device loss, reconnection and restore. No physical input or startup settings are changed by the tests.
 
-Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and Xcode Command Line Tools on macOS or Clang 16+ with libc and Linux headers on Linux. The compiler is pre-alpha; the version is pinned. No third-party Blood packages.
+[main.blood](main.blood) dispatches events to [shared mapping logic](mapping.blood). The MX protocol and settings are in [mouse.blood](mouse.blood); [native/](native/) handles platform I/O. To add a device, give it a JSON section and GUI descriptor, match its specific interfaces, translate reports to a separate input ID range, and test release-on-disconnect. New device support requires code, not a downloaded plugin.
 
-```sh
-blood check
-blood test --release
-cc tests/voice.c -o /tmp/au05-voice-test && /tmp/au05-voice-test
-# macOS only: inspect the Fn events without posting them
-clang tests/fn.m -framework AppKit -framework CoreAudio -framework IOKit -framework CoreGraphics -o /tmp/au05-fn-test && /tmp/au05-fn-test
-blood lint
-blood build --release --opt z
-```
-
-This creates `./au05`. Build on the destination platform. Only the executable and your config are needed at runtime, plus the Linux utilities for the features you use.
+Protocol references: [Solaar's MX Master 4 device report](https://github.com/pwr-Solaar/Solaar/issues/3030), [Solaar settings](https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/settings_templates.py), [MX4 HID++ feature documentation](https://github.com/1905/rs-mx4-mouse/blob/HEAD/crates/mx4-core/src/hidpp.rs), [Ulanzi's AU05 guide](https://docs.ulanzistudio.com/vibekey/en/au05/).

@@ -1,4 +1,4 @@
-namespace au05
+namespace knurl
 
 test "a partial app profile overrides one key and inherits the rest" {
     let cfg = std.json.decode<Config>(r#"{"keys":{"enter":"enter","esc":"none"},"apps":{"term":{"enter":"ctrl+c"}}}"#)?

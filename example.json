@@ -1,18 +1,42 @@
 {
-  "keys": {
-    "voice": "fn",
-    "rightalt": "rightalt",
-    "meta+h": "rightalt",
-    "enter": "enter",
-    "ctrl+c": "ctrl+c",
-    "ctrl+rightbracket": "ctrl+rightbracket",
-    "esc": "esc",
-    "backspace": "mod+r",
-    "wheelup": "wheelup",
-    "wheeldown": "wheeldown"
+  "au05": {
+    "keys": {
+      "voice": "fn",
+      "rightalt": "rightalt",
+      "meta+h": "rightalt",
+      "enter": "enter",
+      "ctrl+c": "ctrl+c",
+      "ctrl+rightbracket": "ctrl+rightbracket",
+      "esc": "esc",
+      "backspace": "mod+r",
+      "wheelup": "wheelup",
+      "wheeldown": "wheeldown"
+    },
+    "apps": {
+      "com.apple.Terminal": {
+        "backspace": "meta+t"
+      },
+      "firefox": {
+        "backspace": "ctrl+t"
+      }
+    }
   },
-  "apps": {
-    "com.apple.Terminal": { "backspace": "meta+t" },
-    "firefox": { "backspace": "ctrl+t" }
+  "mx4": {
+    "keys": {
+      "back": "mod+leftbracket",
+      "forward": "mod+rightbracket",
+      "gesture": "mod+tab",
+      "actions": "mod+space"
+    },
+    "apps": {
+      "com.apple.Terminal": {
+        "back": "meta+shift+leftbracket",
+        "forward": "meta+shift+rightbracket"
+      },
+      "firefox": {
+        "back": "alt+left",
+        "forward": "alt+right"
+      }
+    }
   }
 }

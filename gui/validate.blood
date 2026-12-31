@@ -1,0 +1,71 @@
+namespace knurlgui
+
+// AU05 modifier order is the USB usage order. Only outputs accept portable mod.
+priv fn chord(spec: str, output: bool) -> bool {
+    let mods = "ctrl shift alt meta rightctrl rightshift rightalt rightmeta".split(" ")
+    let keys = "a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5 6 7 8 9 0 enter esc backspace tab space minus equal leftbracket rightbracket backslash semicolon quote grave comma period slash f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 home pageup delete end pagedown right left down up f13 f14 f15 f16 f17 f18 f19 f20".split(" ")
+    if spec == "wheelup" || spec == "wheeldown" { return true }
+    let parts = spec.split("+")
+    let seen = Vec.new<str>()
+    let first: u64 = 0
+    for i in 0..parts.len() {
+        if i + 1 == parts.len() && keys.contains(parts[i]) { return true }
+        let part = if output && parts[i] == "mod" {
+            if std.os.macos() { "meta" } else { "ctrl" }
+        } else { parts[i].clone() }
+        if !mods.contains(part) || seen.contains(part) { return false }
+        for j in 0..mods.len() {
+            if mods[j] == part {
+                if !output && j < first { return false }
+                first = j + 1
+            }
+        }
+        seen.push(part.clone())
+    }
+    !parts.is_empty()
+}
+
+priv fn action_ok(value: str) -> bool {
+    if value.starts_with("exec:") { return value.len() > 5 && !value.contains("\0") }
+    "fn mic none middleclick backclick forwardclick scrollleft scrollright".split(" ").contains(value) || chord(value, true)
+}
+
+priv fn setting_ok(i: u64, value: str) -> bool {
+    if value == "" { return true }
+    if i == 3 { return value == "ratchet" || value == "free" }
+    if i > 3 { return value == "true" || value == "false" }
+    let n = std.num.parse_u64(value) ?? std.u64.MAX
+    if "$n" != value { return false }
+    if i == 0 { return n >= 200 && n <= 8000 && n % 50 == 0 }
+    if i == 1 { return n >= 1 && n <= 50 }
+    n <= 100
+}
+
+priv fn problem(cfg: Config) -> str {
+    for i in 0..DEVICES.len() {
+        let names = Set.new<str>()
+        let dev = DEVICES[i]
+        let profiles = cfg.devices[i].profiles
+        for j in 0..profiles.len() {
+            let name = if j == 0 { "Defaults" } else { profiles[j].name.clone() }
+            if j > 0 {
+                if name.trim() == "" || name.contains("\0") { return "$dev: enter an app ID" }
+                if !names.insert(name.clone()) { return "$dev: duplicate app $name" }
+            }
+            let inputs = Set.new<str>()
+            for k in 0..profiles[j].rows.len() {
+                let row = profiles[j].rows[k]
+                let valid = if i == 1 { MX_INPUTS.split(" ").contains(row.input) }
+                    else { row.input == "voice" || chord(row.input, false) }
+                let at = "$dev / $name / row ${k + 1}"
+                if !valid { return "$at: invalid input" }
+                if !inputs.insert(row.input.clone()) { return "$at: duplicate input" }
+                if !action_ok(row.action) { return "$at: invalid action" }
+            }
+        }
+    }
+    for i in 0..SETTINGS.len() {
+        if !setting_ok(i, cfg.settings[i]) { return "MX Master 4: invalid ${SETTINGS[i]}" }
+    }
+    ""
+}

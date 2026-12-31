@@ -1,18 +1,20 @@
-namespace au05
+namespace knurl
 
 priv extern service Native {
-    fn start(monitor: bool) -> bool = "au_start"
-    fn next() -> i32 = "au_next"
-    fn send(event: i32) -> bool = "au_send"
-    fn close() = "au_close"
+    fn start(monitor: bool, keypad: bool, mx4: bool) -> bool = "kn_start"
+    fn next(mut packet: [u8], probe: bool) -> i32 = "kn_next"
+    fn watch(path: [u8]) = "kn_watch"
+    fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
+    fn send(event: i32) -> bool = "kn_send"
+    fn close() = "kn_close"
     @target(os: "macos")
-    fn front(mut name: [u8]) -> u64 = "au_front"
+    fn front(mut name: [u8]) -> u64 = "kn_front"
     @target(os: "macos")
-    fn mic() -> bool = "au_mic"
+    fn mic() -> bool = "kn_mic"
 }
 
 priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("au05: $message")
+    std.sys.Stdio.eprintln("knurl: $message")
     1
 }
 
@@ -31,7 +33,7 @@ priv fn foreground() -> str needs { Native, std.sys.Process, std.sys.Env, std.sy
         let n = Native.front(mut buf)
         return std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
     } else {
-        if std.sys.Env.var("AU05_APP") is .Some(helper) { return command([helper]) ?? "" }
+        if std.sys.Env.var("KNURL_APP") is .Some(helper) { return command([helper]) ?? "" }
         if std.sys.Env.var("WAYLAND_DISPLAY").is_some() { return "" }
         let pid = command(["xdotool", "getactivewindow", "getwindowpid"]) ?? ""
         let number = std.num.parse_u64(pid) ?? 0
@@ -78,42 +80,134 @@ priv fn send(events: Vec<i32>) -> bool needs { Native } {
     true
 }
 
-priv fn listen(config: Config, table: Vec<str>, monitor: bool) -> u8
+priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, monitor: bool) -> bool
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    defer Native.close()
-    if !Native.start(monitor) { return 1 }
-    let state = State {}
-    defer {
-        while !state.held.is_empty() {
-            let id = state.held.keys_view()[0]
-            if !send(release(mut state, id)) { std.sys.Stdio.eprintln("au05: key release failed") }
+    let id = event.unsigned_abs().to_u64()
+    let mouse = id >= MX_BASE
+    let name = if mouse { "mx4" } else { "au05" }
+    if event < 0 {
+        if monitor {
+            let key = if mouse { MX_KEYS[id - MX_BASE].clone() } else { table[id].clone() }
+            std.sys.Stdio.eprintln("$name up    $key")
+        }
+        return send(release(mut state, id))
+    }
+    if state.held.contains(id) { return true }
+    let source = if mouse { MX_KEYS[id - MX_BASE].clone() } else { source_name(state, table, id) }
+    // Never launch an X11 or Wayland helper for inputs with only a default action.
+    let app = if monitor || has_override(config, source) { foreground() } else { "" }
+    if monitor {
+        let kind = if id == UP || id == DOWN || id >= MX_BASE + 6 { "step" } else { "down" }
+        std.sys.Stdio.eprintln("$name $kind  $source  $app")
+        return send(press(mut state, id, []))
+    }
+    let fallback = if mouse { mouse_fallback(id - MX_BASE) } else { "none" }
+    let action = resolve(config, app, source, fallback)
+    if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("knurl: microphone unavailable") }
+    if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
+        std.sys.Stdio.eprintln("knurl: command failed: $action")
+    }
+    send(press(mut state, id, chord(table, action, true)))
+}
+
+priv fn drain(mut state: State, mouse: bool) needs { Native, std.sys.Stdio } {
+    let held = state.held.keys_view().to_vec()
+    for id in held {
+        if (id >= MX_BASE) == mouse && !send(release(mut state, id)) {
+            std.sys.Stdio.eprintln("knurl: key release failed")
         }
     }
-    std.sys.Stdio.eprintln("Listening to AU05. Ctrl+C to stop.")
+}
+
+priv fn read_config(path: str, table: Vec<str>) -> Option<Devices> needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { error("cannot read $path"); return .None }
+        std.Malformed { .. } => { error("$path: expected UTF-8"); return .None }
+    }
+    let devices = std.json.decode<Devices>(text) catch {
+        std.json.Bad { at, expected, .. } => {
+            // A pre-Knurl keypad file is still usable without migration.
+            let legacy: Option<Config> = try std.json.decode<Config>(text)
+            if legacy.is_none() { error("$path: expected $expected at byte $at"); return .None }
+            Devices { au05: legacy, mx4: .None }
+        }
+    }
+    if devices.au05.is_none() && devices.mx4.is_none() {
+        error("$path: expected an au05 or mx4 device")
+        return .None
+    }
+    if devices.au05 is .Some(cfg) {
+        let why = problem(table, cfg)
+        if why != "" { error("au05: $why"); return .None }
+    }
+    if devices.mx4 is .Some(cfg) {
+        let why = problem(table, cfg, true)
+        if why != "" { error("mx4: $why"); return .None }
+    }
+    .Some(devices)
+}
+
+priv fn listen(mut devices: Devices, table: Vec<str>, mode: str, path: str) -> u8
+    needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let monitor = mode != "run"
+    let probe = mode == "probe"
     loop {
-        let event = Native.next()
-        if event == 0 { return 0 }
-        let id = event.unsigned_abs().to_u64()
-        if id >= table.len() { return error("lost input stream; reconnect and restart") }
-        if event < 0 {
-            if monitor { std.sys.Stdio.eprintln("up    ${table[id]}") }
-            if !send(release(mut state, id)) { return error("key release failed") }
-            continue
+        let au = devices.au05.clone() ?? Config {}
+        let mx = devices.mx4.clone() ?? Config {}
+        let mouse = Mouse {}
+        let state = State {}
+        defer Native.close()
+        if !Native.start(monitor, devices.au05.is_some(), devices.mx4.is_some()) { return 1 }
+        defer {
+            drain(mut state, true)
+            drain(mut state, false)
+            restore_mouse(mouse)
         }
-        if state.held.contains(id) { continue }
-        let source = source_name(state, table, id)
-        let app = if monitor || !config.apps.is_empty() { foreground() } else { "" }
-        if monitor {
-            let label = if table[id] == "" { "unmapped USB usage $id" } else { source }
-            let kind = if id >= UP { "turn" } else { "down" }
-            std.sys.Stdio.eprintln("$kind  $label  $app")
+        if !monitor { Native.watch(path) }
+        if !probe { std.sys.Stdio.eprintln("Knurl listening. Ctrl+C to stop.") }
+        let packet = Vec.filled<u8>(20, 0)
+        loop {
+            let event = Native.next(mut packet, probe)
+            if event == 0 { return 0 }
+            if event == 1000 {
+                if probe {
+                    describe_mouse() catch { Refused { feature } => { return error("MX query failed: $feature") } }
+                    return 0
+                }
+                configure_mouse(mut mouse, mx, monitor) catch {
+                    Refused { feature } => {
+                        std.sys.Stdio.eprintln("knurl: MX setup failed at feature/control $feature; check permissions and close other mouse managers")
+                        restore_mouse(mouse)
+                        mouse = Mouse {}
+                        continue
+                    }
+                }
+                std.sys.Stdio.eprintln("MX Master 4 connected")
+            } else if event == 1001 {
+                for edge in mouse_events(mut mouse, packet) {
+                    if !dispatch(mut state, mx, table, edge, monitor) { return error("MX output failed") }
+                }
+            } else if event == 1002 {
+                drain(mut state, true)
+                mouse = Mouse {}
+                std.sys.Stdio.eprintln("MX Master 4 disconnected")
+            } else if event == 1003 {
+                drain(mut state, false)
+                std.sys.Stdio.eprintln("AU05 disconnected")
+            } else if event == 1004 {
+                std.sys.Stdio.eprintln("AU05 connected")
+            } else if event == 1005 {
+                if read_config(path, table) is .Some(updated) {
+                    devices = updated
+                    break
+                }
+                std.sys.Stdio.eprintln("knurl: keeping previous settings")
+            } else if event == 1006 {
+                return error("no MX Master 4 Bluetooth HID++ interface found")
+            } else if event.unsigned_abs().to_u64() >= table.len() {
+                return error("input stream lost")
+            } else if !dispatch(mut state, au, table, event, monitor) { return error("AU05 output failed") }
         }
-        let action = resolve(config, app, source)
-        if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("au05: microphone unavailable") }
-        if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
-            std.sys.Stdio.eprintln("au05: command failed: $action")
-        }
-        if !send(press(mut state, id, chord(table, action, true))) { return error("key output failed") }
     }
 }
 
@@ -121,11 +215,11 @@ priv fn cli(args: Vec<str>) -> u8
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let mode = args.get_cloned(0) ?? "help"
     if mode == "help" || mode == "--help" || mode == "-h" {
-        std.sys.Stdio.eprintln("usage: au05 run [config.json] | check [config.json] | monitor | mic | app")
+        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status")
         return 0
     }
-    if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check") {
-        return error("unexpected arguments; see au05 --help")
+    if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check" && mode != "monitor" && mode != "login") {
+        return error("unexpected arguments; see knurl --help")
     }
     if mode == "mic" {
         if !select_mic() { return error("cannot select a unique AU05 input; check the dongle and audio settings (Linux: pactl)") }
@@ -133,31 +227,36 @@ priv fn cli(args: Vec<str>) -> u8
     }
     if mode == "app" {
         let app = foreground()
-        if app == "" { return error("no active app found (Linux: install xdotool or set AU05_APP)") }
+        if app == "" { return error("no active app found (Linux: install xdotool or set KNURL_APP)") }
         std.sys.Stdio.write_out("$app\n") catch { std.sys.IoError { .. } => { return 1 } }
         return 0
     }
     let table = names()
-    if mode == "monitor" { return listen(Config { keys: Map.new() }, table, true) }
-    if mode != "run" && mode != "check" { return error("unknown command: $mode; see au05 --help") }
+    if mode == "monitor" || mode == "probe" {
+        let target = if mode == "probe" { "mx4" } else { args.get_cloned(1) ?? "au05" }
+        if target != "au05" && target != "mx4" { return error("choose au05 or mx4") }
+        let devices = Devices {
+            au05: if target == "au05" { .Some(Config {}) } else { .None }
+            mx4: if target == "mx4" { .Some(Config {}) } else { .None }
+        }
+        return listen(mut devices, table, mode, "")
+    }
     let home = std.sys.Env.var("HOME") ?? ""
     let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     let dir = if xdg == "" { "$home/.config" } else { xdg.clone() }
-    let path = args.get_cloned(1) ?? "$dir/au05/config.json"
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => { return error("cannot read $path") }
-        std.Malformed { .. } => { return error("$path: expected UTF-8") }
+    if mode == "login" {
+        return login(args.get_cloned(1) ?? "status", home, dir) catch {
+            std.sys.IoError { path, .. } => error("login setup failed: $path")
+        }
     }
-    let config = std.json.decode<Config>(text) catch {
-        std.json.Bad { at, expected, .. } => { return error("$path: expected $expected at byte $at") }
-    }
-    let issue = problem(table, config)
-    if issue != "" { return error("$path: $issue") }
+    if mode != "run" && mode != "check" { return error("unknown command: $mode; see knurl --help") }
+    let path = args.get_cloned(1) ?? "$dir/knurl/config.json"
+    let .Some(devices) = read_config(path, table) else { return 1 }
     if mode == "check" {
         std.sys.Stdio.eprintln("$path: OK")
         return 0
     }
-    listen(config, table, false)
+    listen(mut devices, table, mode, path)
 }
 
 pub fn main() -> u8 {

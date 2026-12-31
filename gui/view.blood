@@ -1,0 +1,164 @@
+namespace knurlgui
+
+priv fn ink(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+priv fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+priv fn line() -> ui.Box { ui.Box { gap: 8.0, align: .Center } }
+priv fn type_style(size: f32, color: u32, face: u8) -> ui.Style {
+    ui.Style { font: ui.Font { size_pt: size, face }, color: ink(color) }
+}
+priv fn muted() -> ui.Style { type_style(12.0, 0xadb8c8, ui.FACE_REGULAR) }
+priv fn title() -> ui.Style { type_style(16.0, 0xf3f6fa, ui.FACE_SEMIBOLD) }
+priv fn control(active: bool) -> ui.Style {
+    ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(12.0, 7.0),
+        bg: if active { ink(0x87e3cb) } else { ink(0x2c3543) },
+        color: if active { ink(0x102a29) } else { ink(0xe6edf4) },
+        hover_bg: if active { ink(0xa6efd9) } else { ink(0x3e4c60) },
+        pressed_bg: ink(0xc1e2ff), pressed_color: ink(0x111a28),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 13.0, align: .Center }
+    }
+}
+priv fn panel(mut v: ui.View<Msg>) -> ui.Box {
+    ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(16.0, 16.0),
+        style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }
+}
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    v.button_styled(key, label, v.style(control(active)), move msg)
+}
+
+priv fn hardware(s: Editor, mut v: ui.View<Msg>) {
+    let names = ["DPI", "SmartShift", "Haptics", "Wheel mode", "Invert main wheel", "Invert thumb wheel", "High resolution"]
+    let hints = ["200 to 8000, in steps of 50", "1 to 50", "0 to 100"]
+    let values = ["", "false", "true"]
+    let labels = ["Keep", "Off", "On"]
+    let modes = ["", "ratchet", "free"]
+    let mode_labels = ["Keep", "Ratchet", "Free"]
+    v.scroll("hardware", panel(mut v)) { mut v =>
+        v.label_styled("Pointer & scrolling", v.style(title()))
+        v.label_styled("Leave a number blank or select Keep to leave that setting unchanged.", v.style(muted()))
+        for i in 0..SETTINGS.len() {
+            let value = s.cfg.settings[i]
+            v.row_ix(i, line()) { mut v =>
+                v.text_box("label", names[i], fixed(154.0), .Hug, ui.StyleId.none())
+                if i < 3 {
+                    v.field("number", names[i], value, ui.FieldSpec { w: fixed(110.0) }) { move next => Msg.Setting { index: i, value: move next } }
+                    v.label_styled(hints[i], v.style(muted()))
+                } else {
+                    for j in 0..3 {
+                        let next = if i == 3 { modes[j] } else { values[j] }
+                        let label = if i == 3 { mode_labels[j] } else { labels[j] }
+                        button(mut v, "option-$j", label, value == next, .Setting { index: i, value: next.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Include the revision so deleting a row cannot transfer its undo stack to a neighbor.
+priv fn editor_key(s: Editor) -> str {
+    "editor-${s.device}-${s.cfg.devices[s.device].selected}-${s.revision}"
+}
+
+priv fn mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let p = dev.selected
+    let profile = dev.profiles[p]
+    v.row("workspace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("profiles", ui.Box { w: fixed(182.0), ..panel(mut v) }) { mut v =>
+            v.label_styled("Mappings", v.style(title()))
+            v.scroll("apps-${s.device}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for i in 0..dev.profiles.len() {
+                    let name = dev.profiles[i].name
+                    let label = if i == 0 { "Defaults" } else if name == "" { "New app" } else { name.clone() }
+                    v.button_box("profile-$i", label, .Fill, fixed(34.0), v.style(control(i == p)), .Open { index: i })
+                }
+            }
+            v.button_box("add-app", "+ App override", .Fill, fixed(34.0), v.style(control(false)), .AddApp)
+        }
+        v.col(editor_key(s), panel(mut v)) { mut v =>
+            if p == 0 { v.label_styled("Default mappings", v.style(title())) }
+            else {
+                v.row("app", line()) { mut v =>
+                    v.label("App ID")
+                    v.field("name", "App ID", profile.name, ui.FieldSpec {}) { move value => Msg.Rename { value: move value } }
+                    button(mut v, "remove", "Delete app", false, .DropApp)
+                }
+                v.label_styled("Other inputs inherit the defaults.", v.style(muted()))
+            }
+            let hint = if s.device == 0 { "Inputs: voice, enter, ctrl+c, wheelup, wheeldown or another key chord" }
+                else { "Inputs: $MX_INPUTS" }
+            v.text("inputs", hint, v.style(muted()))
+            v.text("actions", "Actions: fn, mod+r, mic, none, exec:command, middleclick, backclick, forwardclick, scrollleft, scrollright or a key chord", v.style(muted()))
+            v.row("head", line()) { mut v =>
+                v.text_box("input", "Input", fixed(156.0), .Hug, ui.StyleId.none())
+                v.text_box("action", "Action", .Fill, .Hug, ui.StyleId.none())
+                button(mut v, "add", "+ Add row", false, .AddRow)
+            }
+            v.scroll("bindings", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                if profile.rows.is_empty() { v.label_styled("No mappings yet. Add a row to begin.", v.style(muted())) }
+                for i in 0..profile.rows.len() {
+                    v.row_ix(i, line()) { mut v =>
+                        v.field("input", "Input ${i + 1}", profile.rows[i].input, ui.FieldSpec { w: fixed(156.0) }) { move value => Msg.Input { index: i, value: move value } }
+                        v.field("action", "Action ${i + 1}", profile.rows[i].action, ui.FieldSpec {}) { move value => Msg.Action { index: i, value: move value } }
+                        button(mut v, "remove", "Remove", false, .DropRow { index: i })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw(s: Editor, mut v: ui.View<Msg>) {
+    if !s.locked {
+        let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
+        v.key(.Char { ch: 's' }, mods, .Save)
+        v.key(.Enter, mods, .Validate)
+        if !s.hardware { v.key(.Char { ch: 'n' }, mods, .AddRow) }
+    }
+    let bg = v.style(ui.Style { bg: ink(0x121720) })
+    v.col("knurl", ui.Box { h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
+        if std.os.macos() { v.text_box("title-clearance", "", .Fill, fixed(2.0), ui.StyleId.none()) }
+        v.row("header", line()) { mut v =>
+            v.text_box("title", "Knurl", .Fill, .Hug, v.style(type_style(23.0, 0xf3f6fa, ui.FACE_BOLD)))
+            if !s.locked {
+                button(mut v, "au", "AU05", s.device == 0, .Select { device: 0 })
+                button(mut v, "mx", "MX Master 4", s.device == 1 && !s.hardware, .Select { device: 1 })
+                button(mut v, "hardware", "MX settings", s.hardware, .Select { device: 1, hardware: true })
+            }
+        }
+        if s.locked {
+            v.label_styled("Read only", v.style(title()))
+            v.text("why", s.status, v.style(muted()))
+        } else {
+            if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
+            v.row("footer", line()) { mut v =>
+                let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
+                let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
+                v.text_box("status", status, .Fill, .Hug, v.style(type_style(13.0, color, ui.FACE_MEDIUM)))
+                button(mut v, "validate", "Validate", false, .Validate)
+                button(mut v, "save", "Save", true, .Save)
+            }
+        }
+        v.text("path", s.path, v.style(muted()))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = start(config_path())
+        ui.app.run("Knurl", 820.0, 570.0, move s, draw) { mut state, move msg, mut cmds =>
+            let app = msg is .AddApp
+            let row = msg is .AddRow
+            update(mut state, move msg)
+            if !state.locked && (app || row) {
+                let editor = ui.key("knurl").child("workspace").child(editor_key(state))
+                if app { cmds.focus(editor.child("app").child("name")) }
+                else {
+                    let dev = state.cfg.devices[state.device]
+                    let last = dev.profiles[dev.selected].rows.len() - 1
+                    cmds.focus(editor.child("bindings").index(last).child("input"))
+                }
+            }
+        }
+    }
+}

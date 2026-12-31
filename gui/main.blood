@@ -1,0 +1,154 @@
+namespace knurlgui
+
+priv struct Editor {
+    path: str
+    original: Option<str> = .None
+    cfg: Config = Config {}
+    device: u64 = 0
+    hardware: bool = false
+    locked: bool = false
+    dirty: bool = false
+    error: bool = false
+    status: str = ""
+    revision: u64 = 0
+}
+
+priv enum Msg {
+    Select { device: u64, hardware: bool = false }
+    Open { index: u64 }
+    AddApp
+    DropApp
+    Rename { value: str }
+    AddRow
+    DropRow { index: u64 }
+    Input { index: u64, value: str }
+    Action { index: u64, value: str }
+    Setting { index: u64, value: str }
+    Validate
+    Save
+}
+
+priv fn config_path() -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    if !args.is_empty() { return args[0].clone() }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg != "" { return std.path.join(xdg, "knurl/config.json") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home == "" { return "" }
+    std.path.join(home, ".config/knurl/config.json")
+}
+
+priv fn snapshot(path: str) -> Option<str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed } {
+    if path == "" { fail Invalid { why: "Missing config path" } }
+    let stat = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    if !(stat.kind is .File) { fail Invalid { why: "Expected a regular file, not a link or directory" } }
+    .Some(std.sys.Fs.read_text(path)?)
+}
+
+priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    // Atomic replacement must update the dotfile, not unlink its symlink.
+    if std.sys.Fs.exists(s.path)? {
+        s.path = std.sys.Fs.resolve(s.path)?
+        if !std.sys.Fs.exists(s.path)? { fail Invalid { why: "Config link target missing" } }
+    }
+    s.original = snapshot(s.path)?
+    if s.original is .Some(raw) {
+        s.cfg = parse(raw)?
+        let why = problem(s.cfg)
+        if why != "" { fail Invalid { why } }
+        for k in s.cfg.root.keys_view() {
+            if !DEVICES.contains(k) { fail Invalid { why: "Unsupported device: $k" } }
+        }
+        for i in 0..DEVICES.len() {
+            for k in s.cfg.devices[i].fields.keys_view() {
+                if k != "keys" && k != "apps" && !(i == 1 && SETTINGS.contains(k)) {
+                    fail Invalid { why: "Unsupported setting: $k" }
+                }
+            }
+        }
+        if !s.cfg.root.contains("au05") && s.cfg.root.contains("mx4") { s.device = 1 }
+    } else { s.status = "New configuration" }
+}
+
+priv fn start(path: str) -> Editor needs { std.sys.Fs } {
+    let s = Editor { path: path.clone() }
+    load(mut s) catch {
+        Invalid { why } => { s.status = why.clone(); s.locked = true }
+        std.json.Bad { .. } | std.Malformed { .. } => { s.status = "Malformed or unsupported JSON"; s.locked = true }
+        std.sys.IoError { .. } => { s.status = "Cannot read this file"; s.locked = true }
+    }
+    s
+}
+
+priv fn save(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if s.locked { fail Invalid { why: "Read only" } }
+    let why = problem(s.cfg)
+    if why != "" { fail Invalid { why } }
+    let text = render(s.cfg)?
+    if text.trim() == "{}" { fail Invalid { why: "Add a binding or setting first" } }
+    if snapshot(s.path)? != s.original { fail Invalid { why: "File changed on disk. Reopen before editing." } }
+    if s.original.is_none() {
+        let parent = std.path.parent(s.path) ?? ""
+        if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    }
+    let temp = std.sys.AtomicFile.create(s.path, 384)?
+    temp.write_all(text) catch { std.sys.IoError { kind, path } => {
+        temp.abort()
+        fail std.sys.IoError { kind, path }
+    } }
+    temp.commit()?
+    s.original = .Some(move text)
+    s.dirty = false
+    s.error = false
+    s.status = "Saved"
+}
+
+priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
+    if s.locked { return }
+    let d = s.device
+    let p = s.cfg.devices[d].selected
+    match move msg {
+        .Select { device, hardware } => { s.device = device; s.hardware = hardware; return }
+        .Open { index } => { s.cfg.devices[d].selected = index; return }
+        .Validate => {
+            let why = problem(s.cfg)
+            s.error = why != ""
+            s.status = if s.error { why.clone() } else { "Configuration valid" }
+            return
+        }
+        .Save => {
+            s.error = true
+            save(mut s) catch {
+                Invalid { why } => s.status = why.clone()
+                std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.status = "Cannot save. Check file and permissions."
+            }
+            return
+        }
+        .AddApp => {
+            let next = s.cfg.devices[d].profiles.len()
+            s.cfg.devices[d].profiles.push(Profile {})
+            s.cfg.devices[d].selected = next
+        }
+        .DropApp => {
+            if p == 0 { return }
+            s.cfg.devices[d].profiles.try_remove(p)
+            s.cfg.devices[d].selected = 0
+            s.revision += 1
+        }
+        .Rename { value } => s.cfg.devices[d].profiles[p].name = move value
+        .AddRow => s.cfg.devices[d].profiles[p].rows.push(Binding {})
+        .DropRow { index } => {
+            s.cfg.devices[d].profiles[p].rows.try_remove(index)
+            s.revision += 1
+        }
+        .Input { index, value } => s.cfg.devices[d].profiles[p].rows[index].input = move value
+        .Action { index, value } => s.cfg.devices[d].profiles[p].rows[index].action = move value
+        .Setting { index, value } => s.cfg.settings[index] = move value
+    }
+    s.dirty = true
+    s.error = false
+    s.status = ""
+}
