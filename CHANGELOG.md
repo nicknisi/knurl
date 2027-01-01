@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/nicknisi/knurl/compare/v0.3.0...v0.4.0) (2027-01-01)
+
+
+### Features
+
+* add an optional virtual camera with automatic source reconnect ([#4](https://github.com/nicknisi/knurl/issues/4)) ([eec78f6](https://github.com/nicknisi/knurl/commit/eec78f69f3bb2c125aecc05f428c4d64eed35dc6))
+* integrate Knurl Camera, desktop controls and Linux packages ([#7](https://github.com/nicknisi/knurl/issues/7)) ([f651370](https://github.com/nicknisi/knurl/commit/f6513700e91c23c7c3dae899a423d921bb1aada2))
+
 ## [0.3.0](https://github.com/nicknisi/knurl/compare/v0.2.0...v0.3.0) (2026-12-31)
 
 
