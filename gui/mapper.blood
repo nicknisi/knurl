@@ -909,14 +909,13 @@ priv fn command_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg
     v.text("exec-note", "Runs directly without a shell (2 second timeout). Only load configs you trust.", v.style(muted()))
 }
 
-priv fn inspector_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+priv fn inspector_contents(s: Editor, dev: Device, mut v: ui.View<Msg>) {
     let input = active_input(s)
     let direct = lookup_binding(dev.profiles[dev.selected], input) ?? ""
     let (resolved, inherited) = resolved_binding(dev, input)
     let is_custom_au = s.device == 0 && !AU_STANDARD.contains(input)
 
-    v.scroll("inspector-pane", ui.Box { w: fixed(310.0), gap: 9.0, ..panel(mut v) }) { mut v =>
-        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+    v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.text_box("ctrl-title", control_title(s.device, input), .Fill, .Hug, v.style(title()))
             if input != "" {
                 let id_st = v.style(ui.Style {
@@ -994,14 +993,29 @@ priv fn inspector_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
                 }
             }
         }
+}
+
+priv fn inspector_view(s: Editor, dev: Device, in_scroll: bool, mut v: ui.View<Msg>) {
+    if in_scroll {
+        v.col("inspector-pane", ui.Box { w: fixed(310.0), h: .Hug, gap: 9.0, pad: ui.Insets.xy(16.0, 16.0),
+            style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }) { mut v =>
+            inspector_contents(s, dev, mut v)
+        }
+    } else {
+        v.scroll("inspector-pane", ui.Box { w: fixed(310.0), gap: 9.0, ..panel(mut v) }) { mut v =>
+            inspector_contents(s, dev, mut v)
+        }
     }
 }
 
-priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+priv fn workspace_row(s: Editor, dev: Device, in_scroll: bool, mut v: ui.View<Msg>) {
     let p = dev.selected
     let profile = dev.profiles[p]
-    v.row("workspace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.col("profiles", ui.Box { w: fixed(158.0), ..panel(mut v) }) { mut v =>
+    let row_box = if in_scroll { ui.Box { h: .Hug, gap: 12.0, align: .Start } } else { ui.Box { h: .Fill, gap: 12.0 } }
+    let pane_h: ui.Sizing = if in_scroll { fixed(510.0) } else { .Fill }
+    v.row("workspace", row_box) { mut v =>
+        v.col("profiles", ui.Box { w: fixed(158.0), h: pane_h, gap: 12.0, pad: ui.Insets.xy(16.0, 16.0),
+            style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }) { mut v =>
             v.label_styled("Profiles", v.style(title()))
             v.scroll("apps-${s.device}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
                 for i in 0..dev.profiles.len() {
@@ -1012,7 +1026,8 @@ priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
             }
             v.button_box("add-app", "+ App override", .Fill, fixed(34.0), v.style(control(false)), .AddApp)
         }
-        v.col("stage-pane", ui.Box { align: .Center, ..panel(mut v) }) { mut v =>
+        v.col("stage-pane", ui.Box { h: pane_h, align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 16.0),
+            style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }) { mut v =>
             if p == 0 {
                 let heading = if s.device == 1 { "MX Master 4" } else { "AU05 Vibe Key" }
                 v.row("stage-head", ui.Box { align: .Center }) { mut v =>
@@ -1029,6 +1044,17 @@ priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
             if s.device == 1 { mx4_diagram(s, dev, mut v) }
             else { au05_diagram(s, dev, mut v) }
         }
-        inspector_view(s, dev, mut v)
+        inspector_view(s, dev, in_scroll, mut v)
+    }
+}
+
+priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    if s.device == 1 {
+        v.scroll("mx4-page", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+            workspace_row(s, dev, true, mut v)
+            hardware(s, mut v)
+        }
+    } else {
+        workspace_row(s, dev, false, mut v)
     }
 }

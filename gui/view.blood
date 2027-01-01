@@ -167,7 +167,8 @@ priv fn hardware(s: Editor, mut v: ui.View<Msg>) {
     let mode_opts = ["", "ratchet", "free"]
     let mode_labels = ["Keep", "Ratchet", "Free"]
 
-    v.scroll("hardware", ui.Box { gap: 10.0, ..panel(mut v) }) { mut v =>
+    v.col("hardware", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 16.0),
+        style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }) { mut v =>
         v.row("hw-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             v.text_box("hw-title", "MX Master 4 Hardware & Sensitivity", .Fill, .Hug, v.style(title()))
             v.label_styled("Drag any slider to customize, or Keep to leave unchanged", v.style(muted()))
@@ -211,8 +212,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
             if !s.locked {
                 let inputs = !s.lighting && !s.cameras
                 button(mut v, "au", "AU05", inputs && s.device == 0, .Select { device: 0 })
-                button(mut v, "mx", "MX Master 4", inputs && s.device == 1 && !s.hardware, .Select { device: 1 })
-                button(mut v, "hardware", "MX settings", inputs && s.hardware, .Select { device: 1, hardware: true })
+                button(mut v, "mx", "MX Master 4", inputs && s.device == 1, .Select { device: 1 })
                 button(mut v, "lights", "Lights", s.lighting, .ShowLights)
                 button(mut v, "camera", "Camera", s.cameras, .ShowCameras)
             }
@@ -221,7 +221,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
             v.label_styled("Read only", v.style(title()))
             v.text("why", s.status, v.style(muted()))
         } else {
-            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { visual_mappings_view(s, s.cfg.devices[s.device], mut v) }
+            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else { visual_mappings_view(s, s.cfg.devices[s.device], mut v) }
             v.row("footer", line()) { mut v =>
                 let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
                 let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
@@ -256,12 +256,12 @@ pub fn main() -> u8 {
         if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
             update(mut s, .ShowCameras)
         }
-        let sh = ui.Window.open(1080.0, 700.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
+        let sh = ui.Window.open(1080.0, 760.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         s.mx4_img = upload_asset(mut sh, 0u32)
         s.au05_img = upload_asset(mut sh, 1u32)
-        let scene = ui.Scene.new<Msg>(1080.0, 700.0)
+        let scene = ui.Scene.new<Msg>(1080.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             if msg is .Request { command } {
                 request_lights(mut state, command, mut cmds)
@@ -281,11 +281,12 @@ pub fn main() -> u8 {
                 request_lights(mut state, "all:status", mut cmds)
             }
             if !state.locked {
+                let ws_root = if state.device == 1 { ui.key("knurl").child("mx4-page").child("workspace") } else { ui.key("knurl").child("workspace") }
                 if app {
                     let p = state.cfg.devices[state.device].selected
-                    cmds.focus(ui.key("knurl").child("workspace").child("stage-pane").child("app-bar").child("name-${state.revision}-$p"))
+                    cmds.focus(ws_root.child("stage-pane").child("app-bar").child("name-${state.revision}-$p"))
                 } else if rec {
-                    cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
+                    cmds.focus(ws_root.child("inspector-pane").child("recorder"))
                 }
             }
             cmds
