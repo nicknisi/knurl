@@ -1,0 +1,29 @@
+namespace knurl
+
+// Included by the editor and the optional worker at build time. Names are
+// display-only: a different camera with the same label is never a match.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Camera { id: str, name: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CameraConfig { sources: Vec<Camera> = [] }
+
+priv fn camera_problem(cfg: CameraConfig) -> str {
+    if cfg.sources.len() > 8 { return "Choose up to eight cameras" }
+    let seen = Set.new<str>()
+    for source in cfg.sources {
+        if source.name.trim() == "" || source.name.len() > 192 || source.id.len() > 512 ||
+            !(source.id.starts_with("mac:") || source.id.starts_with("usb:") || source.id.starts_with("linux:")) {
+            return "Choose a physical camera from the list"
+        }
+        for field in [source.id.clone(), source.name.clone()] {
+            for i in 0..field.len() {
+                if field.byte(i) < 32 || field.byte(i) == 127 { return "Invalid camera identifier or name" }
+            }
+        }
+        if !seen.insert(source.id.clone()) { return "Duplicate camera" }
+    }
+    ""
+}

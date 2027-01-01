@@ -1,13 +1,13 @@
 PREFIX ?= $(HOME)/.local
 BIN := $(DESTDIR)$(PREFIX)/bin
 
-.PHONY: all daemon gui install test
-all: daemon gui
+.PHONY: all daemon gui camera camera-app install test
+all: daemon gui camera
 
 daemon:
 	blood build --release --opt z
 
-gui: daemon
+gui: daemon camera gui/camera_profile.blood
 	@mkdir -p gui/generated
 	@cp native/job.c gui/generated/job.c
 ifeq ($(shell uname -s),Linux)
@@ -20,22 +20,41 @@ ifeq ($(shell uname -s),Linux)
 	  { echo 'Missing wgpu-native v29 renderer. See gui/README.md.' >&2; exit 1; }
 endif
 
+gui/camera_profile.blood: camera_profile.blood
+	awk 'NR==1 {print "namespace knurlgui"; next} 1' $< > $@
+
+camera/camera_profile.blood: camera_profile.blood
+	awk 'NR==1 {print "namespace knurlcam"; next} 1' $< > $@
+
+camera: camera/camera_profile.blood
+	cd camera && blood build --release --opt z
+	install -m 755 camera/knurlcam knurl-camera
+
+camera-app: camera
+	python3 camera/macos/bundle.py
+
 install: all
 	install -d "$(BIN)"
 	install -m 755 knurl "$(BIN)/knurl"
 	install -m 755 gui/knurlgui "$(BIN)/knurl-gui"
+	install -m 755 knurl-camera "$(BIN)/knurl-camera"
 
 test: all
 	blood check && blood lint && blood test --release
 	cd gui && blood check && blood lint && blood test --release
+	cd camera && blood check && blood lint && blood test --release
 	./knurl check example.json
 	sh tests/login.sh
 	sh tests/lights.sh
+	sh tests/camera.sh
 	sh tests/replay.sh
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	clang -Wall -Wextra -Werror tests/voice.c -o "$$tmp/voice"; "$$tmp/voice"; \
 	case "$$(uname)" in \
 	  Darwin) clang -Wall -Wextra -Werror tests/fn.m native/job.c -framework AppKit -framework CoreAudio \
-	            -framework IOKit -framework CoreGraphics -o "$$tmp/fn"; "$$tmp/fn" ;; \
-	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c ;; \
+	            -framework IOKit -framework CoreGraphics -o "$$tmp/fn"; "$$tmp/fn"; \
+	          xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
+	          "$$tmp/frames" ;; \
+	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c; \
+	         clang -Wall -Wextra -Werror tests/frames.c -o "$$tmp/frames"; "$$tmp/frames" ;; \
 	esac

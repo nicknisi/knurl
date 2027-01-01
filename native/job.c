@@ -39,7 +39,8 @@ bool kn_job(const uint8_t *program, size_t pn, const uint8_t *path, size_t n,
     memcpy(exe, program, pn); exe[pn] = 0;
     memcpy(config, path, n); config[n] = 0;
     memcpy(verb, action, an); verb[an] = 0;
-    char *args[] = {exe, "lights", "--config", config, verb, NULL};
+    bool cameras = !strcmp(verb, "camera-list");
+    char *args[] = {exe, cameras ? "camera" : "lights", "--config", config, cameras ? "list" : verb, NULL};
     int pipefd[2];
     if (pipe(pipefd)) return false;
     posix_spawn_file_actions_t io;
@@ -58,4 +59,19 @@ bool kn_job(const uint8_t *program, size_t pn, const uint8_t *path, size_t n,
     output = pipefd[0];
     fcntl(output, F_SETFD, FD_CLOEXEC);
     return true;
+}
+
+// Replace the CLI so Ctrl+C, login supervisors and camera access belong to
+// the worker, not a second idle parent process.
+bool kn_camera_exec(const uint8_t *program, size_t pn, const uint8_t *mode, size_t mn,
+                    const uint8_t *path, size_t n) {
+    char exe[PATH_MAX], verb[32], config[PATH_MAX];
+    if (!pn || pn >= sizeof(exe) || !mn || mn >= sizeof(verb) || !n || n >= sizeof(config) ||
+        memchr(program, 0, pn) || memchr(mode, 0, mn) || memchr(path, 0, n)) return false;
+    memcpy(exe, program, pn); exe[pn] = 0;
+    memcpy(verb, mode, mn); verb[mn] = 0;
+    memcpy(config, path, n); config[n] = 0;
+    char *args[] = {exe, verb, config, NULL};
+    execv(exe, args);
+    return false;
 }

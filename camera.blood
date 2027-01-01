@@ -1,0 +1,106 @@
+namespace knurl
+
+priv const CAMERA_HELP: str = r#"Usage: knurl camera [--config FILE] COMMAND
+
+  list                   List physical cameras without opening them
+  use NAME [NAME ...]    Save sources in priority order (exact names or IDs)
+  clear                  Remove all approved sources, leaving a black picture
+  run                    Bridge video while an app is using Knurl Camera
+  install | uninstall    Request activation or removal of the macOS extension
+
+Example: knurl camera use "Desk Camera" "FaceTime HD Camera"
+Select Knurl Camera in your meeting app. Only saved sources are eligible.
+macOS needs the signed Knurl Camera.app. Linux needs a v4l2loopback output.
+"#
+
+priv fn camera_choice(available: Vec<Camera>, wanted: str) -> Option<Camera> {
+    let result: Option<Camera> = .None
+    for item in available {
+        if item.id != wanted && item.name != wanted { continue }
+        if result.is_some() { return .None }
+        result = .Some(item.clone())
+    }
+    result
+}
+
+priv fn camera_cli(args: Vec<str>) -> u8
+    needs { Native, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let custom = args.len() >= 2 && args[1] == "--config"
+    if custom && (args.len() < 3 || args[2] == "") { return error("--config requires a file path") }
+    let start: u64 = if custom { 3 } else { 1 }
+    let mode = args.get_cloned(start) ?? "list"
+    if mode == "--help" || mode == "help" || mode == "-h" {
+        std.sys.Stdio.write_out(CAMERA_HELP) catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    if (mode != "use" && args.len() > start + 1) || (mode == "use" && args.len() <= start + 1) {
+        return error("see knurl camera --help")
+    }
+    let path = if custom { args[2].clone() } else { config_path() }
+    let exe = std.sys.Process.self_path() ?? ""
+    let dir = std.path.parent(std.sys.Fs.resolve(exe) ?? "") ?? ""
+    if !dir.starts_with("/") { return error("cannot locate the Knurl installation") }
+    let worker = "$dir/knurl-camera"
+    if mode == "run" || mode == "install" || mode == "uninstall" {
+        if mode == "run" {
+            let .Some(profile) = read_config(path, names(), true) else { return 1 }
+            if (profile.devices.camera ?? CameraConfig {}).sources.is_empty() {
+                return error("choose sources in knurl-gui or use knurl camera use NAME first")
+            }
+        } else if !std.os.macos() { return error("on Linux, load v4l2loopback instead") }
+        let program = if std.os.macos() { "/Applications/Knurl Camera.app/Contents/MacOS/KnurlCamera" } else { worker.clone() }
+        if !Native.camera(program, mode, path) {
+            if std.os.macos() {
+                return error("cannot start $program; the signed Knurl Camera.app must be installed in /Applications first. See camera/README.md")
+            }
+            return error("cannot start $program; install knurl-camera alongside knurl")
+        }
+        return 0
+    }
+    if mode != "use" && mode != "list" && mode != "clear" { return error("see knurl camera --help") }
+    let cfg = CameraConfig {}
+    if mode != "clear" {
+        let cmd = std.sys.argv_command([worker, "list"])
+        cmd.stdout = .Capture
+        cmd.timeout_ns = 5000000000
+        let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let .Some(out) = result else { return error("cannot enumerate cameras; install knurl-camera next to knurl") }
+        let available: Option<Vec<Camera>> = try std.json.decode<Vec<Camera>>(out.stdout)
+        let .Some(live) = available else { return error("invalid camera inventory") }
+        if mode == "list" {
+            let text = ""
+            if std.sys.Stdio.is_tty(1) {
+                for item in live { text.push("${item.name}\t${item.id}\n") }
+                if text == "" { text = "No supported physical cameras connected.\n" }
+            } else {
+                text = "${std.json.encode(live)}\n"
+                if text.len() > 8192 { return error("camera inventory exceeds the editor's response limit") }
+            }
+            std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return 1 } }
+            return 0
+        }
+        for i in start + 1..args.len() {
+            let .Some(item) = camera_choice(live, args[i]) else {
+                return error("camera not found or name ambiguous; use an ID from knurl camera list")
+            }
+            cfg.sources.push(item.clone())
+        }
+    }
+    let why = camera_problem(cfg)
+    if why != "" { return error(why) }
+    let .Some(profile) = read_config(path, names(), true) else { return 1 }
+    remember_section(path, profile.original, "camera", std.json.encode(cfg)) catch {
+        std.sys.IoError { kind, .. } => { return config_io_error(path, kind) }
+        std.json.Bad { .. } => { return error("$path: invalid configuration") }
+    }
+    std.sys.Stdio.eprintln("Saved camera priority to $path")
+    0
+}
+
+test "ambiguous camera labels need an exact identifier" {
+    let a = Camera { id: "usb:a", name: "UVC Camera" }
+    let b = Camera { id: "usb:b", name: "UVC Camera" }
+    assert camera_choice([a.clone(), b.clone()], "UVC Camera").is_none()
+    assert camera_choice([a.clone(), b], "usb:a").is_some()
+    assert camera_problem(CameraConfig { sources: [a.clone(), a] }) != ""
+}

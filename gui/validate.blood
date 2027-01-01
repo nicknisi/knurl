@@ -44,6 +44,8 @@ priv fn setting_ok(i: u64, value: str) -> bool {
 priv fn problem(cfg: Config) -> str {
     let issue = check_lights(cfg.lights)
     if issue != "" { return issue }
+    let camera = camera_problem(cfg.camera)
+    if camera != "" { return camera }
     for i in 0..DEVICES.len() {
         let names = Set.new<str>()
         let dev = DEVICES[i]

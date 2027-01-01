@@ -1,0 +1,43 @@
+namespace knurlgui
+
+priv fn has_camera(sources: Vec<Camera>, id: str) -> bool {
+    for item in sources { if item.id == id { return true } }
+    false
+}
+
+priv fn camera_view(s: Editor, mut v: ui.View<Msg>) {
+    let chosen = s.cfg.camera.sources
+    v.scroll("camera-sources", panel(mut v)) { mut v =>
+        v.row("head", line()) { mut v =>
+            v.text_box("title", "Knurl Camera", .Fill, .Hug, v.style(title()))
+            button(mut v, "scan", "Refresh cameras", false, .ShowCameras)
+        }
+        v.text("description", "First available wins. Knurl switches back when a preferred camera reconnects and shows black if none are available.", v.style(muted()))
+        v.label_styled("Priority", v.style(title()))
+        if chosen.is_empty() { v.text("empty", "No approved sources. Add a camera below.", v.style(muted())) }
+        for i in 0..chosen.len() {
+            let item = chosen[i]
+            let state = if !s.scanned { "Not checked" } else if has_camera(s.inventory, item.id) { "Connected" } else { "Not detected" }
+            v.row("approved-$i", line()) { mut v =>
+                v.text_box("name", "${i + 1}.  ${item.name}", .Fill, .Hug, ui.StyleId.none())
+                v.label_styled(state, v.style(muted()))
+                if i > 0 { button(mut v, "up", "Move up", false, .RaiseCamera { index: i }) }
+                button(mut v, "drop", "Remove", false, .DropCamera { index: i })
+            }
+        }
+        v.label_styled("Available cameras", v.style(title()))
+        for i in 0..s.inventory.len() {
+            let item = s.inventory[i]
+            if has_camera(chosen, item.id) { continue }
+            v.row("available-$i", line()) { mut v =>
+                v.text_box("name", item.name, .Fill, .Hug, ui.StyleId.none())
+                v.label_styled(item.id[std.num.max(item.id.len(), 12) - 12..], v.style(muted()))
+                if chosen.len() < 8 { button(mut v, "add", "Add", false, .AddCamera { item: item.clone() }) }
+            }
+        }
+        let setup = if std.os.macos() { "Requires the signed Knurl Camera.app and extension approval." }
+            else { "Requires a v4l2loopback device named Knurl Camera." }
+        v.text("setup", setup, v.style(muted()))
+        v.text("help", "Save, then run knurl camera run and select Knurl Camera in your meeting app. Refresh never starts capture.", v.style(muted()))
+    }
+}

@@ -1,5 +1,24 @@
 namespace knurlgui
 
+test "camera priority persists without dropping offline devices or input bindings" {
+    provide { std.sys.MemFs } {
+        let path = "/desk.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}}}"#)?
+        let s = start(path)
+        update(mut s, .ShowCameras)
+        update(mut s, .AddCamera { item: Camera { id: "mac:01", name: "Laptop" } })
+        update(mut s, .AddCamera { item: Camera { id: "usb:02", name: "Desk" } })
+        update(mut s, .RaiseCamera { index: 1 })
+        update(mut s, .Save)
+        let again = start(path)
+        assert !again.locked && again.cfg.camera.sources[0].name == "Desk"
+        assert again.cfg.devices[0].profiles[0].rows[0].action == "fn"
+        update(mut again, .DropCamera { index: 0 })
+        update(mut again, .Save)
+        assert start(path).cfg.camera.sources[0].name == "Laptop"
+    }
+}
+
 test "editor accepts the XDG location and an explicit override" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/me")
