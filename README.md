@@ -22,7 +22,9 @@ Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [r
 | Linux ARM64 | `knurl-linux-arm64.tar.gz` |
 | Linux x86-64 | `knurl-linux-x86_64.tar.gz` |
 
-For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized. Linux builds target glibc (2.34+ for the CLI, 2.38+ for the editor). The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
+For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized.
+
+Linux release binaries require glibc 2.36+ for the CLI and camera helper, and 2.38+ for the editor. Current Arch Linux and Ubuntu 24.04 meet both requirements. Debian 12 can run the CLI and camera helper, but not the editor. Ubuntu 22.04 needs a newer runtime than it ships. For a headless machine, `knurl` alone is enough for inputs and lights. The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
 
 Check [permissions](#permissions), quit other remappers, then start in a terminal:
 

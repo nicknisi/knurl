@@ -73,13 +73,13 @@ static int open_node(const char *dir) {
     int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -1;
     struct stat st;
-    unsigned a, b;
-    if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || sscanf(dev, "%u:%u", &a, &b) != 2 ||
-        st.st_rdev != makedev(a, b)) {
-        close(fd);
-        return -1;
+    if (!fstat(fd, &st) && S_ISCHR(st.st_mode)) {
+        char actual[40];
+        snprintf(actual, sizeof(actual), "%u:%u", major(st.st_rdev), minor(st.st_rdev));
+        if (!strcmp(actual, dev)) return fd;
     }
-    return fd;
+    close(fd);
+    return -1;
 }
 
 int32_t kn_cam_inventory(uint8_t *dst, size_t cap) {
