@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN := $(DESTDIR)$(PREFIX)/bin
 
-.PHONY: all daemon gui camera app camera-app tray install install-tray test
+.PHONY: all daemon gui camera app camera-app signing-check signed-app notarize tray install install-tray test
 all: daemon gui camera
 
 daemon:
@@ -33,6 +33,15 @@ camera: camera/camera_profile.blood
 app camera-app: gui
 	python3 camera/macos/bundle.py
 
+signing-check:
+	python3 camera/macos/sign.py --check
+
+signed-app:
+	python3 camera/macos/sign.py
+
+notarize:
+	bash scripts/notarize.sh --keychain-profile "$${KNURL_NOTARY_PROFILE:?Set KNURL_NOTARY_PROFILE to your notarytool profile name}"
+
 tray:
 	clang -Os -Wall -Wextra -Werror native/tray.c -o knurl-tray $$(pkg-config --cflags --libs ayatana-appindicator3-0.1)
 
@@ -55,6 +64,7 @@ test: all
 	sh tests/lights.sh
 	sh tests/camera.sh
 	python3 tests/desktop.py
+	python3 -B tests/signing.py
 	sh tests/replay.sh
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	clang -Wall -Wextra -Werror tests/voice.c -o "$$tmp/voice"; "$$tmp/voice"; \

@@ -19,10 +19,5 @@ printf %s "${KNURL_EXTENSION_PROFILE_B64:?}" | base64 -D > "$KNURL_EXTENSION_PRO
 printf '%s\n' "${KNURL_NOTARY_KEY:?}" > "$tmp/notary.p8"
 unset KNURL_CERT_P12 KNURL_CERT_PASSWORD KNURL_NOTARY_KEY KNURL_APP_PROFILE_B64 KNURL_EXTENSION_PROFILE_B64
 python3 camera/macos/bundle.py
-ditto -c -k --keepParent dist/Knurl.app "$tmp/app.zip"
-xcrun notarytool submit "$tmp/app.zip" --wait --key "$tmp/notary.p8" \
+bash scripts/notarize.sh --key "$tmp/notary.p8" \
     --key-id "${KNURL_NOTARY_KEY_ID:?}" --issuer "${KNURL_NOTARY_ISSUER:?}"
-xcrun stapler staple dist/Knurl.app
-xcrun stapler validate dist/Knurl.app
-spctl --assess --type execute dist/Knurl.app
-ditto -c -k --keepParent dist/Knurl.app dist/Knurl.app.zip
