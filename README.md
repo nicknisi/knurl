@@ -39,6 +39,8 @@ These packages apply to releases with the corresponding assets, not v0.3.0. Chec
 
 **macOS:** The Homebrew formula includes the menu bar app starting with 0.4.0_1. Run `knurl desktop` to start it or `knurl-gui` for settings alone. No extra install command is needed. The virtual camera extension requires the signed build. When a signed `Knurl.app.zip` is available, install the cask **instead** of the formula with `brew install --cask nicknisi/tap/knurl`. The plain CLI archive doesn't install the app. For a local build run `make app` and open `dist/Knurl (local).app`.
 
+The menu bar shows the running version. After a Homebrew upgrade, save and close Settings, then choose **Restart into Knurl** with the new version number. **Restart Knurl** reloads the current bundle and your saved config without reinstalling anything. **Stop Manager** releases the devices and stops the camera worker without quitting the menu. If you started `knurl run` separately, stop it with Ctrl+C first.
+
 **Arch (x86-64):** Install the verified release with `sudo pacman -U ./knurl-bin-<version>-1-x86_64.pkg.tar.zst`. The `knurl-bin` AUR recipe is also generated on release; AUR publication requires maintainer credentials. Install `libayatana-appindicator` for the optional tray and use `pacman -Qi knurl-bin` for other optional dependencies.
 
 **Ubuntu/Debian:** `sudo apt install ./knurl_<version>_amd64.deb` (use `arm64` on ARM). For a server, pass `--no-install-recommends` to avoid pulling in desktop dependencies. Example config: `/usr/share/knurl/example.json`. Neither package installs a camera driver, changes input permissions or starts a service.
@@ -205,6 +207,10 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 | `hi_res`, `invert_wheel`, `invert_thumb` | true or false |
 | `haptics` | 0 disables, 1 to 100 sets intensity |
 | `thumb_force` | 1 to 100 (Actions Ring press-force threshold) |
+
+In **MX Master 4 > Scroll direction**, **Natural** (the macOS default) moves content with your finger. **Standard** moves it the other way. **Use mouse** omits that wheel's inversion setting. The JSON flags control hardware inversion, not the macOS preference: macOS reverses native input for Natural, but not the smooth pixel events Knurl posts.
+
+Set `thumb_speed` to enable smooth horizontal scrolling and macOS swipe gestures, such as showing and hiding the Rex sidebar. Leave the two thumb directions unbound or set them to `scrollleft` and `scrollright`. Custom thumb bindings, including app overrides, use individual wheel steps instead.
 
 **First live test:** Quit Options+ and stop Knurl if running. Switch the mouse to this computer. Start with `knurl probe` for the reported control count, DPI and battery. Then `knurl monitor mx4` temporarily diverts programmable controls and both wheels without sending output. Press buttons and turn the wheels. Exit with Ctrl+C, then test `knurl run` in a scratch document. Knurl releases temporary diversions on clean exit. If interrupted by a crash, power-cycle the mouse. Verify your workflow before uninstalling Options+.
 

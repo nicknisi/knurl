@@ -13,7 +13,7 @@ priv extern service Native {
     fn finish() = "kn_finish"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
     fn send(event: i32) -> bool = "kn_send"
-    fn scroll(dx: i32, dy: i32) -> bool = "kn_scroll"
+    fn scroll(dx: i32, dy: i32, phase: u8) -> bool = "kn_scroll"
     fn mission_control() -> bool = "kn_mission_control"
     fn close() = "kn_close"
     @target(os: "macos")
@@ -250,12 +250,13 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                 std.sys.Stdio.eprintln("MX Master 4 connected")
                 if desktop { status_line("MX Master 4: connected") }
             } else if event == 1001 {
-                let (dx, dy) = mouse_scroll(mut mouse, packet)
-                if dx != 0 || dy != 0 {
-                    if !monitor && !Native.scroll(dx, dy) { return error("MX scroll output failed") }
+                let (dx, dy, phase) = mouse_scroll(mut mouse, packet)
+                if dx != 0 || dy != 0 || phase != 0u8 {
+                    if !monitor && !Native.scroll(dx, dy, phase) { return error("MX scroll output failed") }
                     continue
                 }
                 for edge in mouse_events(mut mouse, packet) {
+                    if !monitor && edge == 305 { play_haptic(mouse, 0u8) }
                     if !dispatch(mut state, mx, table, edge, monitor, path) { return error("MX output failed") }
                 }
             } else if event == 1002 {
@@ -346,7 +347,7 @@ priv fn cli(args: Vec<str>) -> u8
         if mode == "camera" { return camera_cli(args.slice(start, args.len()), path) }
         return lights_cli(std.text.join(args.slice(start, args.len()), ":"), path)
     }
-    let limit: u64 = if custom { 3 } else if takes_file || desktop || mode == "monitor" || mode == "login" { 2 } else { 1 }
+    let limit: u64 = if custom { 3 } else if takes_file || desktop || mode == "monitor" || mode == "login" || mode == "haptic" { 2 } else { 1 }
     if args.len() > limit { return error("too many arguments for '$mode'\n  Try: knurl $mode --help") }
     if takes_file && !custom && args.len() == 2 && args[1].starts_with("-") {
         return error("unknown option ${std.json.encode(args[1])}\n  Try: knurl $mode --help")
@@ -379,6 +380,23 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     let table = names()
+    if mode == "haptic" {
+        let spec = args.get_cloned(1) ?? "sharp"
+        let .Some(wave) = haptic_waveform(spec) else {
+            return error("unknown haptic waveform '$spec'; use 0..14 or sharp, damp, subtle, bump, knock, wave, completed, alert, ring")
+        }
+        if !Native.start(true, false, true, false) { return 1 }
+        defer Native.close()
+        let packet = Vec.filled<u8>(20, 0)
+        loop {
+            let ev = Native.next(mut packet, true, false)
+            if ev == 1000 {
+                trigger_haptic(wave) catch { Refused { feature } => { return error("MX haptic failed: $feature") } }
+                return 0
+            }
+            if ev == 1006 || ev == 0 { return error("no MX Master 4 Bluetooth HID++ interface found") }
+        }
+    }
     if mode == "monitor" || mode == "probe" {
         let target = if mode == "probe" { "mx4" } else { args.get_cloned(1) ?? "au05" }
         if target != "au05" && target != "mx4" { return error("unknown device ${std.json.encode(target)}\n  Try: knurl monitor au05  or  knurl monitor mx4") }

@@ -4,6 +4,7 @@ priv struct Editor {
     path: str
     original: Option<str> = .None
     cfg: Config = Config {}
+    native_natural: bool = false
     device: u64 = 0
     lighting: bool = false
     cameras: bool = false

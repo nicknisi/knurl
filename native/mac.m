@@ -188,10 +188,11 @@ bool kn_send(int32_t event) {
     return true;
 }
 
-bool kn_scroll(int32_t dx, int32_t dy) {
-    if (!dx && !dy) return true;
+bool kn_scroll(int32_t dx, int32_t dy, uint8_t phase) {
+    if (!dx && !dy && !phase) return true;
     CGEventRef e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 2, dy, dx, 0);
     if (!e) return false;
+    if (phase) CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, phase);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
     return true;

@@ -21,6 +21,25 @@ priv fn setting_row(mut v: ui.View<Msg>, key: str, label: str, hint: str, last: 
 priv const BOOLS: [str; 3] = ["", "false", "true"]
 priv const ON_OFF: [str; 3] = ["Unchanged", "Off", "On"]
 
+priv extern service ScrollPreferences {
+    fn natural() -> bool = "kn_natural_scroll"
+}
+
+// macOS reverses native HID input for Natural, but not the pixel events Knurl posts.
+priv fn direction_values(s: Editor, thumb: bool) -> [str; 3] {
+    let speed = if thumb { 11u64 } else { 10u64 }
+    let diverted = s.cfg.settings[speed] != "" || (!thumb && s.cfg.settings[9] == "true")
+    if s.native_natural && !diverted {
+        let first = if thumb { "thumbleft" } else { "wheelup" }
+        let second = if thumb { "thumbright" } else { "wheeldown" }
+        for p in s.cfg.devices[1].profiles {
+            if lookup_binding(p, first).is_some() || lookup_binding(p, second).is_some() { return ["", "true", "false"] }
+        }
+        return BOOLS
+    }
+    ["", "true", "false"]
+}
+
 priv struct Range { index: u64, min: f32, max: f32, step: f32 = 1.0, usual: f32, unit: str = "%" }
 
 priv fn set_range(index: u64, next: f32) -> Msg { Msg.Setting { index, value: "${std.f32.round(next).to_u64()}" } }
@@ -54,10 +73,18 @@ priv fn feel_groups(s: Editor, mut v: ui.View<Msg>, sw: f32) {
         range_row(s, mut v, "haptics", "Haptic strength", "0 turns it off", false, sw, Range { index: 2, min: 0.0, max: 100.0, usual: 60.0 })
         range_row(s, mut v, "thumb-force", "Actions Ring force", "Light to firm", true, sw, Range { index: 8, min: 1.0, max: 100.0, usual: 60.0 })
     }
-    setting_group(mut v, "direction", "Direction") { mut v =>
-        choice_row(s, mut v, "inv-wheel", "Reverse main wheel", "Flips up and down", false, 4, BOOLS, ON_OFF)
-        choice_row(s, mut v, "inv-thumb", "Reverse thumb wheel", "Flips left and right", true, 5, BOOLS, ON_OFF)
+    setting_group(mut v, "direction", "Scroll direction") { mut v =>
+        let labels = ["Use mouse", "Natural", "Standard"]
+        let main = direction_values(s, false)
+        let thumb = direction_values(s, true)
+        let vertical = if s.cfg.settings[4] == "" { "Mouse controls direction" }
+            else if s.cfg.settings[4] == main[1] { "Roll away: content moves up" } else { "Roll away: content moves down" }
+        let horizontal = if s.cfg.settings[5] == "" { "Mouse controls direction" }
+            else if s.cfg.settings[5] == thumb[1] { "Roll up: scroll right" } else { "Roll up: scroll left" }
+        choice_row(s, mut v, "inv-wheel", "Main wheel", vertical, false, 4, main, labels)
+        choice_row(s, mut v, "inv-thumb", "Thumb wheel", horizontal, true, 5, thumb, labels)
     }
+    if std.os.macos() { v.text("natural", "Natural is the macOS default. Content moves with your finger.", v.style(muted())) }
 }
 
 priv fn scroll_group(s: Editor, mut v: ui.View<Msg>, sw: f32) {

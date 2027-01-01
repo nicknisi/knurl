@@ -73,19 +73,36 @@ test "MX holds share output counts with the AU05; scroll clicks release immediat
     assert release(mut state, 303).is_empty()
 }
 
+test "thumb swipes end once on either stop or idle and keep fractional motion" {
+    let m = Mouse { thumb: 19, smooth_h: true, h_speed: 5 }
+    let idle = event_frame(19, 0, [0, 0, 0, 0, 0, 2])
+    let stop = event_frame(19, 0, [0, 0, 0, 0, 3, 2])
+    assert mouse_scroll(mut m, idle) == (0, 0, 0u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [0, 1, 0, 0, 1, 2])) == (0, 0, 0u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [0, 1, 0, 0, 2, 2])) == (1, 0, 1u8)
+    assert mouse_scroll(mut m, idle) == (0, 0, 4u8)
+    assert mouse_scroll(mut m, stop) == (0, 0, 0u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [255, 254])) == (-1, 0, 1u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [255, 254])) == (-1, 0, 2u8)
+}
+
 test "smooth hi-res scroll accumulates fractional carry and validates new MX4 settings" {
     let m = Mouse { wheel: 18, thumb: 19, smooth_v: true, v_speed: 50, smooth_h: true, h_speed: 50 }
     // Vertical delta +3 at speed 50 => 150 / 25 = 6 px, and mouse_events stays silent when smooth_v is on.
-    assert mouse_scroll(mut m, event_frame(18, 0, [0, 0, 3])) == (0, 6)
+    assert mouse_scroll(mut m, event_frame(18, 0, [0, 0, 3])) == (0, 6, 0u8)
     assert mouse_events(mut m, event_frame(18, 0, [0, 0, 3])).is_empty()
     // Slow vertical speed preserves carry across small ticks instead of dropping them.
     let slow = Mouse { wheel: 18, smooth_v: true, v_speed: 10 }
-    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 2])) == (0, 0)
-    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 1])) == (0, 1)
+    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 2])) == (0, 0, 0u8)
+    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 1])) == (0, 1, 0u8)
     assert mouse_events(mut slow, event_frame(18, 0, [0, 0, 1])).is_empty()
-    // Horizontal thumb delta -4 (0xfffc) at speed 50 => -200 / 10 = -20 px.
-    assert mouse_scroll(mut m, event_frame(19, 0, [255, 252])) == (-20, 0)
+    // Horizontal thumb delta -4 (0xfffc) emits Began (1) on status=1, Changed (2) on status=2, Ended (4) on status=3.
+    assert mouse_scroll(mut m, event_frame(19, 0, [255, 252, 0, 7, 1, 2])) == (-20, 0, 1u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [255, 254, 0, 4, 2, 2])) == (-10, 0, 2u8)
+    assert mouse_scroll(mut m, event_frame(19, 0, [0, 0, 0, 0, 3, 2])) == (0, 0, 4u8)
     assert mouse_events(mut m, event_frame(19, 0, [255, 252])).is_empty()
+    assert (haptic_waveform("sharp") ?? 99u8) == 0u8 && (haptic_waveform("knock") ?? 99u8) == 12u8
+    assert (haptic_waveform("14") ?? 99u8) == 14u8 && haptic_waveform("15").is_none()
 
     // Validate new MX4 hardware settings + missioncontrol action.
     let good = std.json.decode<Config>(r#"{"keys":{"actions":"missioncontrol"},"scroll_force":75,"thumb_force":60,"smooth_scroll":true,"scroll_speed":48,"thumb_speed":55}"#)?

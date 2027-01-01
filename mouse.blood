@@ -27,6 +27,9 @@ priv struct Mouse {
     smooth_h: bool = false
     h_speed: i64 = 50
     h_carry: i64 = 0
+    h_active: bool = false
+    haptic: u8 = 0
+    haptic_on: bool = false
     restore: Vec<Restore> = []
 }
 
@@ -80,25 +83,72 @@ priv fn wants_smooth_wheel(c: Config) -> bool {
 }
 
 // Smooth pixel scrolling path for diverted hi-res main wheel (0x2121) and thumb wheel (0x2150).
-priv fn mouse_scroll(mut m: Mouse, p: Vec<u8>) -> (i32, i32) {
-    if p.len() != 20 || p[0] != 0x11 || (p[1] != 0 && p[1] != 255) || p[2] == 0 || p[3] != 0 { return (0, 0) }
+// Returns (dx, dy, macOS CGScrollPhase: 0=none, 1=Began, 2=Changed, 4=Ended).
+priv fn mouse_scroll(mut m: Mouse, p: Vec<u8>) -> (i32, i32, u8) {
+    if p.len() != 20 || p[0] != 0x11 || (p[1] != 0 && p[1] != 255) || p[2] == 0 || p[3] != 0 { return (0, 0, 0u8) }
     if p[2] == m.wheel && m.smooth_v {
         let delta = signed_pair(p, 5)
-        if delta == 0 { return (0, 0) }
+        if delta == 0 { return (0, 0, 0u8) }
         let num = delta * m.v_speed + m.v_carry
         let dy = num / 25
         m.v_carry = num % 25
-        return (0, dy.to_i32())
+        return (0, dy.to_i32(), 0u8)
     }
     if p[2] == m.thumb && m.smooth_h {
+        let status = p[8]
         let delta = signed_pair(p, 4)
-        if delta == 0 { return (0, 0) }
+        // Some rolls return straight to idle without a stop report.
+        if status == 3u8 || (status == 0u8 && delta == 0) {
+            let active = m.h_active
+            m.h_active = false
+            m.h_carry = 0
+            return (0, 0, if active { 4u8 } else { 0u8 })
+        }
+        if delta == 0 { return (0, 0, 0u8) }
         let num = delta * m.h_speed + m.h_carry
         let dx = num / 10
         m.h_carry = num % 10
-        return (dx.to_i32(), 0)
+        if dx == 0 { return (0, 0, 0u8) }
+        let phase: u8 = if !m.h_active || status == 1u8 { 1u8 } else { 2u8 }
+        m.h_active = true
+        return (dx.to_i32(), 0, phase)
     }
-    (0, 0)
+    (0, 0, 0u8)
+}
+
+priv fn haptic_waveform(name: str) -> Option<u8> {
+    match std.text.ascii_lower_str(name) {
+        "sharp" | "click" => .Some(0u8)
+        "damp" => .Some(1u8)
+        "bump" => .Some(2u8)
+        "soft" => .Some(3u8)
+        "subtle" => .Some(4u8)
+        "happy" => .Some(5u8)
+        "angry" | "alert" => .Some(6u8)
+        "completed" | "done" => .Some(7u8)
+        "square" => .Some(8u8)
+        "wave" => .Some(9u8)
+        "firework" => .Some(10u8)
+        "mad" => .Some(11u8)
+        "knock" => .Some(12u8)
+        "jingle" => .Some(13u8)
+        "ring" => .Some(14u8)
+        _ => {
+            let parsed: Option<u64> = try std.num.parse_u64(name)
+            let n = parsed ?? 99
+            if n <= 14 { .Some(n.to_u8()) } else { .None }
+        }
+    }
+}
+
+priv fn play_haptic(m: Mouse, waveform: u8) needs { Native } {
+    if m.haptic == 0 || !m.haptic_on { return }
+    let _ = request(m.haptic, 4, [waveform]) catch { Refused { .. } => { return } }
+}
+
+priv fn trigger_haptic(waveform: u8) needs { Native } fails { Refused } {
+    let idx = feature(0x19b0)?
+    let _ = request(idx, 4, [waveform])?
 }
 
 priv fn direction(dx: i64, dy: i64) -> i32 {
@@ -196,6 +246,8 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
         let idx = feature(0x19b0)?
         let old = request(idx, 1, [])?
         request(idx, 2, [setting(old[0], 1, .Some(level > 0)), if level == 0 { old[1] } else { level.to_u8() }])?
+        m.haptic = idx
+        m.haptic_on = level > 0
     }
     if c.thumb_force is .Some(pct) {
         let idx = feature(0x19c0)?

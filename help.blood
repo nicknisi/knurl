@@ -15,6 +15,7 @@ Under the hood
   app              Print the active app ID for per-app bindings
   monitor [DEVICE] Watch AU05 or MX4 inputs without running bindings
   probe            Read MX Master 4 controls, DPI and battery
+  haptic [WAVE]    Play an MX Master 4 haptic pulse (sharp, subtle, knock...)
 
 Try it
   knurl run                  First time? Start here. No config needed.
@@ -122,6 +123,7 @@ without firing your bindings. Press Ctrl+C to give them back.
   knurl monitor mx4     Watch the mouse buttons, gestures and wheels
 "#
         "probe" => "Usage: knurl probe\n\nWake your MX Master 4 and connect it over Bluetooth. Knurl reads the\ncontrol count, DPI and battery level without changing mouse settings.\n"
+        "haptic" => "Usage: knurl haptic [WAVE]\n\nPlay a built-in haptic waveform on your MX Master 4 (0..14, or sharp, damp,\nbump, soft, subtle, happy, alert, completed, square, wave, firework, mad,\nknock, jingle, ring). Defaults to sharp.\n"
         "mic" => "Usage: knurl mic\n\nMake the AU05 your system's default microphone. This changes the input,\nnot the mute switch. Knurl doesn't record audio. Apps can override the\ndefault in their own settings.\n"
         "app" => {
             let id = if std.os.macos() { "Print the foreground app's macOS bundle identifier." }
@@ -155,7 +157,7 @@ priv fn show_help(topic: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
     0
 }
 
-priv const COMMANDS: str = "run desktop lights camera mic check login app monitor probe help"
+priv const COMMANDS: str = "run desktop lights camera mic check login app monitor probe haptic help"
 
 // One missing, extra, replaced or transposed letter. Suggest only; never execute.
 priv fn near_command(word: str, candidate: str) -> bool {
