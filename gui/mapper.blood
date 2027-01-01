@@ -1,0 +1,1029 @@
+namespace knurlgui
+
+// Physical control groups for MX Master 4 and AU05 Vibe Key.
+priv const AU_STANDARD: Vec<str> = ["voice", "enter", "ctrl+c", "ctrl+rightbracket", "wheelup", "wheeldown"]
+
+priv fn active_input(s: Editor) -> str {
+    if s.device == 1 { s.mx_control.clone() } else { s.au_control.clone() }
+}
+
+priv fn lookup_binding(p: Profile, input: str) -> Option<str> {
+    for row in p.rows {
+        if row.input == input { return .Some(row.action.clone()) }
+    }
+    .None
+}
+
+// Returns (action, inherited) for the active profile on a device.
+priv fn resolved_binding(dev: Device, input: str) -> (str, bool) {
+    let p = dev.selected
+    if lookup_binding(dev.profiles[p], input) is .Some(action) {
+        return (action, false)
+    }
+    if p > 0 {
+        if lookup_binding(dev.profiles[0], input) is .Some(action) {
+            return (action, true)
+        }
+    }
+    ("", false)
+}
+
+priv fn set_binding(mut p: Profile, input: str, action: str) {
+    for i in 0..p.rows.len() {
+        if p.rows[i].input == input {
+            if action == "" { p.rows.try_remove(i) }
+            else { p.rows[i].action = action.clone() }
+            return
+        }
+    }
+    if action != "" { p.rows.push(Binding { input: input.clone(), action: action.clone() }) }
+}
+
+priv fn rename_binding(mut p: Profile, old_input: str, new_input: str) {
+    if old_input == new_input { return }
+    for i in 0..p.rows.len() {
+        if p.rows[i].input == old_input {
+            p.rows[i].input = new_input.clone()
+            return
+        }
+    }
+}
+
+priv fn action_category(action: str) -> u8 {
+    if action == "" { return 5u8 }
+    if action == "fn" || action == "mic" || action == "none" { return 3u8 }
+    if action.starts_with("exec:") { return 4u8 }
+    if action.starts_with("light:") { return 2u8 }
+    if "middleclick backclick forwardclick scrollleft scrollright wheelup wheeldown".split(" ").contains(action) {
+        return 1u8
+    }
+    0u8
+}
+
+priv fn sync_inspector(mut s: Editor) {
+    let dev = s.cfg.devices[s.device]
+    let input = active_input(s)
+    let direct = lookup_binding(dev.profiles[dev.selected], input) ?? ""
+    let (resolved, _) = resolved_binding(dev, input)
+    let basis = if direct != "" { direct } else { resolved }
+    s.action_tab = if basis == "" { 0u8 } else { action_category(basis) }
+    s.recording = false
+    if basis.starts_with("light:") {
+        let parts = basis.split(":")
+        if parts.len() >= 3 {
+            s.light_target = parts[1].clone()
+            s.light_kind = parts[2].clone()
+            if parts.len() == 4 { s.light_val = parts[3].clone() }
+        }
+    }
+    s.inspector_rev += 1
+}
+
+priv fn format_key_token(token: str) -> str {
+    let mac = std.os.macos()
+    if token == "mod" { return if mac { "⌘" } else { "Ctrl" } }
+    if token == "meta" || token == "rightmeta" { return if mac { "⌘" } else { "Super" } }
+    if token == "ctrl" || token == "rightctrl" { return if mac { "⌃" } else { "Ctrl" } }
+    if token == "alt" || token == "rightalt" { return if mac { "⌥" } else { "Alt" } }
+    if token == "shift" || token == "rightshift" { return if mac { "⇧" } else { "Shift" } }
+    if token == "leftbracket" { return "[" }
+    if token == "rightbracket" { return "]" }
+    if token == "backslash" { return "\\" }
+    if token == "semicolon" { return ";" }
+    if token == "quote" { return "'" }
+    if token == "grave" { return "`" }
+    if token == "comma" { return "," }
+    if token == "period" { return "." }
+    if token == "slash" { return "/" }
+    if token == "minus" { return "-" }
+    if token == "equal" { return "=" }
+    if token == "left" { return "←" }
+    if token == "right" { return "→" }
+    if token == "up" { return "↑" }
+    if token == "down" { return "↓" }
+    if token == "space" { return "Space" }
+    if token == "enter" { return "Return" }
+    if token == "esc" { return "Esc" }
+    if token == "tab" { return "Tab" }
+    if token == "backspace" { return "Delete" }
+    if token == "delete" { return "FwdDel" }
+    if token == "pageup" { return "PgUp" }
+    if token == "pagedown" { return "PgDn" }
+    if token == "home" { return "Home" }
+    if token == "end" { return "End" }
+    if token.len() == 1 {
+        let b = token.byte(0)
+        if b >= 97 && b <= 122 {
+            let up: [u8; 1] = [b - 32]
+            return std.text.from_utf8_slice(up) ?? token.clone()
+        }
+    }
+    if token.starts_with("f") && token.len() <= 3 {
+        return "F${token[1..]}"
+    }
+    token.clone()
+}
+
+priv fn format_action(action: str) -> str {
+    if action == "" { return "OS default" }
+    if action == "none" { return "Disabled" }
+    if action == "fn" { return "Fn key" }
+    if action == "mic" { return "AU05 Mic" }
+    if action == "middleclick" { return "Middle click" }
+    if action == "backclick" { return "Back click" }
+    if action == "forwardclick" { return "Forward click" }
+    if action == "scrollleft" { return "Scroll left" }
+    if action == "scrollright" { return "Scroll right" }
+    if action == "wheelup" { return "Wheel up" }
+    if action == "wheeldown" { return "Wheel down" }
+    if action.starts_with("exec:") {
+        let cmd = action[5..].clone()
+        let parts = cmd.split("/")
+        let short = parts[parts.len() - 1]
+        if short == "" { return "Run command" }
+        return "Run $short"
+    }
+    if action.starts_with("light:") {
+        let p = action.split(":")
+        if p.len() >= 3 {
+            let who = if p[1] == "all" { "Lights" } else { p[1].clone() }
+            if p[2] == "toggle" { return "$who toggle" }
+            if p[2] == "on" { return "$who on" }
+            if p[2] == "off" { return "$who off" }
+            if p.len() == 4 && p[2] == "brightness" { return "$who ${p[3]}%" }
+            if p.len() == 4 && p[2] == "temperature" { return "$who ${p[3]}K" }
+        }
+        return action.clone()
+    }
+    let parts = action.split("+")
+    let out = Vec.new<str>()
+    for part in parts { out.push(format_key_token(part)) }
+    let sep = if std.os.macos() { " " } else { "+" }
+    std.text.join(out, sep)
+}
+
+priv fn ascii_to_key_name(ch: u32) -> Option<str> {
+    if ch >= 65u32 && ch <= 90u32 {
+        let b: [u8; 1] = [(ch + 32u32).to_u8()]
+        return .Some(std.text.from_utf8_slice(b) ?? "")
+    }
+    if ch >= 97u32 && ch <= 122u32 {
+        let b: [u8; 1] = [ch.to_u8()]
+        return .Some(std.text.from_utf8_slice(b) ?? "")
+    }
+    if ch >= 48u32 && ch <= 57u32 {
+        let b: [u8; 1] = [ch.to_u8()]
+        return .Some(std.text.from_utf8_slice(b) ?? "")
+    }
+    if ch == 33u32 { return .Some("1") }
+    if ch == 64u32 { return .Some("2") }
+    if ch == 35u32 { return .Some("3") }
+    if ch == 36u32 { return .Some("4") }
+    if ch == 37u32 { return .Some("5") }
+    if ch == 94u32 { return .Some("6") }
+    if ch == 38u32 { return .Some("7") }
+    if ch == 42u32 { return .Some("8") }
+    if ch == 40u32 { return .Some("9") }
+    if ch == 41u32 { return .Some("0") }
+    if ch == 45u32 || ch == 95u32 { return .Some("minus") }
+    if ch == 61u32 || ch == 43u32 { return .Some("equal") }
+    if ch == 91u32 || ch == 123u32 { return .Some("leftbracket") }
+    if ch == 93u32 || ch == 125u32 { return .Some("rightbracket") }
+    if ch == 92u32 || ch == 124u32 { return .Some("backslash") }
+    if ch == 59u32 || ch == 58u32 { return .Some("semicolon") }
+    if ch == 39u32 || ch == 34u32 { return .Some("quote") }
+    if ch == 96u32 || ch == 126u32 { return .Some("grave") }
+    if ch == 44u32 || ch == 60u32 { return .Some("comma") }
+    if ch == 46u32 || ch == 62u32 { return .Some("period") }
+    if ch == 47u32 || ch == 63u32 { return .Some("slash") }
+    if ch == 32u32 { return .Some("space") }
+    .None
+}
+
+priv fn keyin_to_name(key: ui.KeyIn) -> Option<str> {
+    match key {
+        .Tab => .Some("tab")
+        .Enter => .Some("enter")
+        .Escape => .Some("esc")
+        .Backspace => .Some("backspace")
+        .Space => .Some("space")
+        .Delete => .Some("delete")
+        .Home => .Some("home")
+        .End => .Some("end")
+        .PageUp => .Some("pageup")
+        .PageDown => .Some("pagedown")
+        .Left => .Some("left")
+        .Right => .Some("right")
+        .Up => .Some("up")
+        .Down => .Some("down")
+        .F { n } => if n >= 1u8 && n <= 20u8 { .Some("f$n") } else { .None }
+        .Char { ch } => ascii_to_key_name(ch)
+        _ => .None
+    }
+}
+
+priv fn build_recorded_chord(key_name: str, mods: ui.Mods) -> str {
+    let parts = Vec.new<str>()
+    if mods.ctrl { parts.push("ctrl") }
+    if mods.shift { parts.push("shift") }
+    if mods.opt { parts.push("alt") }
+    if mods.cmd {
+        parts.push(if std.os.macos() { "mod" } else { "meta" })
+    }
+    parts.push(key_name.clone())
+    std.text.join(parts, "+")
+}
+
+// Convert a keyboard InputEvent during recording into a Knurl action chord.
+priv fn capture_key_event(ev: ui.InputEvent) -> Option<str> {
+    match ev.kind {
+        .Key { key, repeat } => {
+            if repeat { return .None }
+            let .Some(name) = keyin_to_name(key) else { return .None }
+            if name == "esc" && !ev.mods.ctrl && !ev.mods.shift && !ev.mods.opt && !ev.mods.cmd {
+                return .Some("")
+            }
+            .Some(build_recorded_chord(name, ev.mods))
+        }
+        .Text { text } => {
+            if text.len() != 1 { return .None }
+            let .Some(name) = ascii_to_key_name(text.byte(0).to_u32()) else { return .None }
+            .Some(build_recorded_chord(name, ev.mods))
+        }
+        _ => .None
+    }
+}
+
+priv fn control_title(device: u64, input: str) -> str {
+    if device == 1 {
+        if input == "middle" { return "Middle click" }
+        if input == "back" { return "Back button" }
+        if input == "forward" { return "Forward button" }
+        if input == "shift" { return "Wheel mode button" }
+        if input == "actions" { return "Actions Ring button" }
+        if input == "gesture" { return "Gesture button (tap)" }
+        if input == "gestureup" { return "Gesture swipe up" }
+        if input == "gesturedown" { return "Gesture swipe down" }
+        if input == "gestureleft" { return "Gesture swipe left" }
+        if input == "gestureright" { return "Gesture swipe right" }
+        if input == "wheelup" { return "Main wheel up" }
+        if input == "wheeldown" { return "Main wheel down" }
+        if input == "thumbleft" { return "Thumb wheel left" }
+        if input == "thumbright" { return "Thumb wheel right" }
+        return input.clone()
+    }
+    if input == "voice" { return "Voice / K1" }
+    if input == "enter" { return "Confirm / K2" }
+    if input == "ctrl+c" { return "Cancel / K3" }
+    if input == "ctrl+rightbracket" { return "Knob press" }
+    if input == "wheelup" { return "Knob counter-clockwise" }
+    if input == "wheeldown" { return "Knob clockwise" }
+    if input == "" { return "Custom chord" }
+    "Custom: ${format_action(input)}"
+}
+
+priv fn is_mx_gesture(input: str) -> bool {
+    input == "gesture" || input == "gestureup" || input == "gesturedown" || input == "gestureleft" || input == "gestureright"
+}
+
+priv fn is_mx_main_wheel(input: str) -> bool { input == "wheelup" || input == "wheeldown" }
+priv fn is_mx_thumb_wheel(input: str) -> bool { input == "thumbleft" || input == "thumbright" }
+priv fn is_au_knob_turn(input: str) -> bool { input == "wheelup" || input == "wheeldown" }
+
+// Group status: 0 = unmapped, 1 = inherited only, 2 = mapped in active profile.
+priv fn group_state(dev: Device, inputs: Vec<str>) -> u8 {
+    let best: u8 = 0u8
+    for input in inputs {
+        let (action, inherited) = resolved_binding(dev, input)
+        if action != "" {
+            if !inherited { return 2u8 }
+            if best < 1u8 { best = 1u8 }
+        }
+    }
+    best
+}
+
+priv fn group_summary(dev: Device, inputs: Vec<str>, kind: str) -> (str, u8) {
+    let state = group_state(dev, inputs)
+    if state == 0u8 { return ("OS default", 0u8) }
+    if kind == "gesture" {
+        let (tap, _) = resolved_binding(dev, "gesture")
+        let swipes: u64 = 0
+        for d in ["gestureup", "gesturedown", "gestureleft", "gestureright"] {
+            let (a, _) = resolved_binding(dev, d)
+            if a != "" { swipes += 1 }
+        }
+        if tap != "" && swipes > 0 { return ("${format_action(tap)} +$swipes", state) }
+        if tap != "" { return (format_action(tap), state) }
+        let suffix = if swipes == 1 { "swipe" } else { "swipes" }
+        return ("$swipes $suffix", state)
+    }
+    if kind == "thumb" {
+        let (l, _) = resolved_binding(dev, "thumbleft")
+        let (r, _) = resolved_binding(dev, "thumbright")
+        if l != "" && r != "" { return ("← ${format_action(l)} · → ${format_action(r)}", state) }
+        if l != "" { return ("← ${format_action(l)}", state) }
+        if r != "" { return ("→ ${format_action(r)}", state) }
+        return ("OS default", 0u8)
+    }
+    if kind == "wheel" {
+        let (u, _) = resolved_binding(dev, "wheelup")
+        let (d, _) = resolved_binding(dev, "wheeldown")
+        let su = if u == "wheelup" { "Up" } else { format_action(u) }
+        let sd = if d == "wheeldown" { "Down" } else { format_action(d) }
+        if u != "" && d != "" { return ("↑ $su · ↓ $sd", state) }
+        if u != "" { return ("↑ $su", state) }
+        if d != "" { return ("↓ $sd", state) }
+        return ("OS default", 0u8)
+    }
+    let (action, _) = resolved_binding(dev, inputs[0])
+    (format_action(action), state)
+}
+
+// ---------- Interactive Overlay & Hit-Testing for Real Hardware Renders ----------
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    let tl = pt(x, y)
+    let tr = pt(x + w, y)
+    let br = pt(x + w, y + h)
+    let bl = pt(x, y + h)
+    c.line(tl, tr, st)
+    c.line(tr, br, st)
+    c.line(br, bl, st)
+    c.line(bl, tl, st)
+}
+
+priv fn state_ink(selected: bool, state: u8) -> ui.Color {
+    if selected { return ui.Color.from_rgb(0x87e3cb, 1.0) }
+    if state == 2u8 { return ui.Color.from_rgb(0x52a896, 0.92) }
+    if state == 1u8 { return ui.Color.from_rgb(0x6697c8, 0.92) }
+    ui.Color.from_rgb(0x4a5b73, 0.78)
+}
+
+priv fn leader(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, elbow: ui.canvas.Pt, to: ui.canvas.Pt, selected: bool, state: u8) {
+    let color = state_ink(selected, state)
+    let width: f32 = if selected { 1.8 } else { 1.1 }
+    let st = ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }
+    c.line(from, elbow, st)
+    c.line(elbow, to, st)
+    let dot_r: f32 = if selected { 3.4 } else { 2.4 }
+    c.ring(from, dot_r * 0.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: dot_r, ink: color })
+}
+
+priv fn straight_leader(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canvas.Pt, selected: bool, state: u8) {
+    let color = state_ink(selected, state)
+    let width: f32 = if selected { 1.8 } else { 1.1 }
+    c.line(from, to, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND })
+    let dot_r: f32 = if selected { 3.4 } else { 2.4 }
+    c.ring(from, dot_r * 0.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: dot_r, ink: color })
+}
+
+// Interactive button highlights + non-crossing leader lines over mx4.svg (placed at x=140..356, 496 x 436 stage).
+priv fn paint_mx4(mut c: ui.canvas.Ctx, dev: Device, selected: str) {
+    let s_gest = group_state(dev, ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"])
+    let s_thumb = group_state(dev, ["thumbleft", "thumbright"])
+    let s_fwd = group_state(dev, ["forward"])
+    let s_back = group_state(dev, ["back"])
+    let s_actions = group_state(dev, ["actions"])
+    let s_wheel = group_state(dev, ["wheelup", "wheeldown"])
+    let s_mid = group_state(dev, ["middle"])
+    let s_shift = group_state(dev, ["shift"])
+
+    let a_gest = is_mx_gesture(selected)
+    let a_thumb = is_mx_thumb_wheel(selected)
+    let a_fwd = selected == "forward"
+    let a_back = selected == "back"
+    let a_actions = selected == "actions"
+    let a_wheel = is_mx_main_wheel(selected)
+    let a_mid = selected == "middle"
+    let a_shift = selected == "shift"
+
+    let mint = ui.Color.from_rgb(0x87e3cb, 1.0)
+    let halo = ui.canvas.StrokeStyle { width: 2.0, ink: mint, caps: ui.CAP_ROUND }
+    let glow = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0x87e3cb, 0.25), caps: ui.CAP_ROUND }
+
+    // Highlight active physical control directly on the rendered MX Master 4.
+    if a_gest {
+        stroke_rect(mut c, 196.0, 132.0, 11.0, 24.0, glow)
+        stroke_rect(mut c, 196.0, 132.0, 11.0, 24.0, halo)
+    }
+    if a_thumb {
+        stroke_rect(mut c, 205.5, 161.5, 16.0, 50.0, glow)
+        stroke_rect(mut c, 205.5, 161.5, 16.0, 50.0, halo)
+    }
+    if a_fwd {
+        stroke_rect(mut c, 193.5, 164.0, 10.5, 24.0, glow)
+        stroke_rect(mut c, 193.5, 164.0, 10.5, 24.0, halo)
+    }
+    if a_back {
+        stroke_rect(mut c, 193.0, 191.0, 10.5, 24.0, glow)
+        stroke_rect(mut c, 193.0, 191.0, 10.5, 24.0, halo)
+    }
+    if a_actions {
+        c.ring(pt(193.0, 264.0), 13.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(193.0, 264.0), 13.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_wheel || a_mid {
+        stroke_rect(mut c, 250.5, 89.0, 17.0, 52.0, glow)
+        stroke_rect(mut c, 250.5, 89.0, 17.0, 52.0, halo)
+    }
+    if a_shift {
+        stroke_rect(mut c, 251.5, 177.0, 15.0, 24.0, glow)
+        stroke_rect(mut c, 251.5, 177.0, 15.0, 24.0, halo)
+    }
+
+    // Left rail leaders (monotonic Y matching real MX Master 4 physical order: Gesture, Thumb wheel, Forward, Back, Actions Ring).
+    leader(mut c, pt(196.0, 144.0), pt(158.0, 76.0), pt(140.0, 76.0), a_gest, s_gest)
+    leader(mut c, pt(206.0, 164.0), pt(160.0, 146.0), pt(140.0, 146.0), a_thumb, s_thumb)
+    leader(mut c, pt(193.0, 176.0), pt(158.0, 216.0), pt(140.0, 216.0), a_fwd, s_fwd)
+    leader(mut c, pt(193.0, 203.0), pt(158.0, 286.0), pt(140.0, 286.0), a_back, s_back)
+    leader(mut c, pt(180.0, 264.0), pt(156.0, 356.0), pt(140.0, 356.0), a_actions, s_actions)
+
+    // Right rail leaders (Main wheel, Middle click, Wheel mode).
+    leader(mut c, pt(268.0, 102.0), pt(338.0, 94.0), pt(356.0, 94.0), a_wheel, s_wheel)
+    leader(mut c, pt(268.0, 124.0), pt(338.0, 166.0), pt(356.0, 166.0), a_mid, s_mid)
+    leader(mut c, pt(267.0, 189.0), pt(338.0, 238.0), pt(356.0, 238.0), a_shift, s_shift)
+}
+
+// Click hit-testing inside the 216 x 436 MX Master 4 render (local x = svg x).
+priv fn hit_mx4(lx: f32, ly: f32, current: str) -> Option<str> {
+    if lx >= 104.0 && lx <= 134.0 && ly >= 82.0 && ly <= 148.0 {
+        if current == "middle" { return .Some("wheelup") }
+        return .Some("middle")
+    }
+    if lx >= 106.0 && lx <= 132.0 && ly >= 172.0 && ly <= 206.0 { return .Some("shift") }
+    if lx >= 50.0 && lx <= 72.0 && ly >= 128.0 && ly <= 160.0 { return .Some("gesture") }
+    if lx >= 64.0 && lx <= 84.0 && ly >= 160.0 && ly <= 216.0 { return .Some("thumbleft") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 162.0 && ly <= 190.0 { return .Some("forward") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 191.0 && ly <= 220.0 { return .Some("back") }
+    if lx >= 22.0 && lx <= 78.0 && ly >= 226.0 && ly <= 354.0 { return .Some("actions") }
+    .None
+}
+
+// Interactive highlights + leaders over au05.svg (placed at x=140..356, 496 x 380 stage).
+priv fn paint_au05(mut c: ui.canvas.Ctx, dev: Device, selected: str) {
+    let s_k1 = group_state(dev, ["voice"])
+    let s_k2 = group_state(dev, ["enter"])
+    let s_k3 = group_state(dev, ["ctrl+c"])
+    let s_press = group_state(dev, ["ctrl+rightbracket"])
+    let s_turn = group_state(dev, ["wheelup", "wheeldown"])
+
+    let a_k1 = selected == "voice"
+    let a_k2 = selected == "enter"
+    let a_k3 = selected == "ctrl+c"
+    let a_press = selected == "ctrl+rightbracket"
+    let a_turn = is_au_knob_turn(selected)
+
+    let mint = ui.Color.from_rgb(0x87e3cb, 1.0)
+    let halo = ui.canvas.StrokeStyle { width: 2.0, ink: mint, caps: ui.CAP_ROUND }
+    let glow = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0x87e3cb, 0.25), caps: ui.CAP_ROUND }
+
+    if a_press {
+        c.ring(pt(248.0, 118.0), 17.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(248.0, 118.0), 17.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_turn {
+        c.ring(pt(248.0, 118.0), 36.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(248.0, 118.0), 36.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_k1 {
+        stroke_rect(mut c, 215.0, 169.5, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 169.5, 66.0, 55.0, halo)
+    }
+    if a_k2 {
+        stroke_rect(mut c, 215.0, 229.0, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 229.0, 66.0, 55.0, halo)
+    }
+    if a_k3 {
+        stroke_rect(mut c, 215.0, 288.5, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 288.5, 66.0, 55.0, halo)
+    }
+
+    // Left rail leaders run straight horizontally into the 3 physical keys below the knob!
+    straight_leader(mut c, pt(214.0, 196.0), pt(140.0, 196.0), a_k1, s_k1)
+    straight_leader(mut c, pt(214.0, 256.0), pt(140.0, 256.0), a_k2, s_k2)
+    straight_leader(mut c, pt(214.0, 316.0), pt(140.0, 316.0), a_k3, s_k3)
+
+    // Right rail leaders point cleanly to knob press (center) and knob turn (outer rim).
+    leader(mut c, pt(255.0, 108.0), pt(334.0, 82.0), pt(356.0, 82.0), a_press, s_press)
+    leader(mut c, pt(284.0, 126.0), pt(334.0, 154.0), pt(356.0, 154.0), a_turn, s_turn)
+}
+
+// Click hit-testing inside the 216 x 380 Ulanzi AU05 render (local x = svg x).
+priv fn hit_au05(lx: f32, ly: f32, current: str) -> Option<str> {
+    let dx = lx - 108.0
+    let dy = ly - 118.0
+    let d2 = dx * dx + dy * dy
+    if d2 <= 324.0 { return .Some("ctrl+rightbracket") }
+    if d2 <= 1444.0 {
+        if current == "wheelup" { return .Some("wheeldown") }
+        return .Some("wheelup")
+    }
+    if lx >= 72.0 && lx <= 144.0 {
+        if ly >= 168.0 && ly <= 226.0 { return .Some("voice") }
+        if ly >= 227.0 && ly <= 286.0 { return .Some("enter") }
+        if ly >= 287.0 && ly <= 346.0 { return .Some("ctrl+c") }
+    }
+    .None
+}
+
+// ---------- Hotspot Card & Inspector Views ----------
+
+priv fn hotspot_style(selected: bool, state: u8) -> ui.Style {
+    let bg = if selected { 0x193433 } else if state == 2u8 { 0x222c3b } else if state == 1u8 { 0x1e2736 } else { 0x19202b }
+    let hover = if selected { 0x1e3f3d } else { 0x293548 }
+    let border = if selected { 0x87e3cb } else if state == 2u8 { 0x3f5b5a } else if state == 1u8 { 0x374c6b } else { 0x2c3648 }
+    let bw: f32 = if selected { 1.5 } else { 1.0 }
+    ui.Style {
+        radius: 9.0,
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: ink(bg),
+        hover_bg: ink(hover),
+        pressed_bg: ink(0x284b49),
+        border_w: bw,
+        border: ink(border),
+        hover_border: ink(if selected { 0xa6efd9 } else { 0x627894 }),
+    }
+}
+
+priv fn hotspot_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    summary: str,
+    selected: bool,
+    state: u8,
+    target_input: str,
+) {
+    let dot_rgb: u32 = if selected || state == 2u8 { 0x87e3cb } else if state == 1u8 { 0x7db3e8 } else { 0x4b5b73 }
+    let title_rgb: u32 = if selected { 0xf5f9fc } else { 0xe4ecf5 }
+    let sub_rgb: u32 = if selected { 0x87e3cb } else if state == 2u8 { 0xbdebe0 } else if state == 1u8 { 0x8dbce8 } else { 0x8c9bb0 }
+    let dot_st = v.style(ui.Style { bg: ink(dot_rgb), corners: .Circle })
+    let st = v.style(hotspot_style(selected, state))
+    v.col(key, ui.Box { w: fixed(140.0), h: fixed(56.0), gap: 4.0, justify: .Center, style: st }) { mut v =>
+        v.on_click(.SelectControl { input: target_input.clone() })
+        v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: dot_st })
+            v.text_box("name", label, .Fill, .Hug, v.style(type_style(12.5, title_rgb, ui.FACE_SEMIBOLD)))
+        }
+        v.text_box("val", summary, .Fill, .Hug, v.style(type_style(11.5, sub_rgb, ui.FACE_REGULAR)))
+    }
+}
+
+priv fn legend_dot(mut v: ui.View<Msg>, key: str, rgb: u32, label: str) {
+    let st = v.style(ui.Style { bg: ink(rgb), corners: .Circle })
+    v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.rect("d", ui.Box { w: fixed(6.0), h: fixed(6.0), style: st })
+        v.label_styled(label, v.style(type_style(11.0, 0x9aa7ba, ui.FACE_REGULAR)))
+    }
+}
+
+priv fn mx4_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let sel = s.mx_control
+    let (sum_thumb, st_thumb) = group_summary(dev, ["thumbleft", "thumbright"], "thumb")
+    let (sum_fwd, st_fwd) = group_summary(dev, ["forward"], "single")
+    let (sum_back, st_back) = group_summary(dev, ["back"], "single")
+    let (sum_act, st_act) = group_summary(dev, ["actions"], "single")
+    let (sum_gest, st_gest) = group_summary(dev, ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"], "gesture")
+    let (sum_wheel, st_wheel) = group_summary(dev, ["wheelup", "wheeldown"], "wheel")
+    let (sum_mid, st_mid) = group_summary(dev, ["middle"], "single")
+    let (sum_shift, st_shift) = group_summary(dev, ["shift"], "single")
+
+    let thumb_target = if is_mx_thumb_wheel(sel) { sel.clone() } else { "thumbleft" }
+    let wheel_target = if is_mx_main_wheel(sel) { sel.clone() } else { "wheelup" }
+    let gest_target = if is_mx_gesture(sel) { sel.clone() } else { "gesture" }
+
+    v.stack("mx4-stage", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+        if s.mx4_img.raw != 0u32 {
+            v.row("mx4-art", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+                v.spacer("l", fixed(140.0), fixed(1.0))
+                v.image("mx4-img", ui.Size { w: 216.0, h: 436.0 }, s.mx4_img)
+            }
+        }
+        let dev_copy = dev.clone()
+        let sel_copy = sel.clone()
+        v.canvas_static("mx4-canvas", ui.Size { w: 496.0, h: 436.0 }) { mut c =>
+            paint_mx4(mut c, dev_copy, sel_copy)
+        }
+        v.row("mx4-rails", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+            v.col("left-rail", ui.Box { w: fixed(140.0), h: fixed(436.0), gap: 14.0, pad: ui.Insets { left: 0.0, top: 48.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                hotspot_card(mut v, "gesture", "Gesture", sum_gest, is_mx_gesture(sel), st_gest, gest_target)
+                hotspot_card(mut v, "thumb", "Thumb wheel", sum_thumb, is_mx_thumb_wheel(sel), st_thumb, thumb_target)
+                hotspot_card(mut v, "forward", "Forward", sum_fwd, sel == "forward", st_fwd, "forward")
+                hotspot_card(mut v, "back", "Back", sum_back, sel == "back", st_back, "back")
+                hotspot_card(mut v, "actions", "Actions Ring", sum_act, sel == "actions", st_act, "actions")
+            }
+            v.rect("mouse-hit", ui.Box { w: fixed(216.0), h: fixed(436.0) })
+            let cur_sel = sel.clone()
+            v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+                if ev.kind is .Down { button: .Left, .. } {
+                    if hit_mx4(ev.x, ev.y, cur_sel) is .Some(target) {
+                        return .Send(.SelectControl { input: target })
+                    }
+                }
+                .Pass
+            }
+            v.col("right-rail", ui.Box { w: fixed(140.0), h: fixed(436.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 66.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                hotspot_card(mut v, "wheel", "Main wheel", sum_wheel, is_mx_main_wheel(sel), st_wheel, wheel_target)
+                hotspot_card(mut v, "middle", "Middle click", sum_mid, sel == "middle", st_mid, "middle")
+                hotspot_card(mut v, "shift", "Wheel mode", sum_shift, sel == "shift", st_shift, "shift")
+                v.spacer("sp", .Fill, fixed(30.0))
+                v.col("legend", ui.Box { gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    legend_dot(mut v, "m", 0x87e3cb, "Mapped")
+                    if dev.selected > 0 { legend_dot(mut v, "i", 0x7db3e8, "Inherited") }
+                    legend_dot(mut v, "d", 0x4b5b73, "OS default")
+                }
+            }
+        }
+    }
+}
+
+priv fn custom_au_inputs(p: Profile) -> Vec<str> {
+    let out = Vec.new<str>()
+    for row in p.rows {
+        if !AU_STANDARD.contains(row.input) { out.push(row.input.clone()) }
+    }
+    out
+}
+
+priv fn au05_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let sel = s.au_control
+    let (sum_k1, st_k1) = group_summary(dev, ["voice"], "single")
+    let (sum_k2, st_k2) = group_summary(dev, ["enter"], "single")
+    let (sum_k3, st_k3) = group_summary(dev, ["ctrl+c"], "single")
+    let (sum_press, st_press) = group_summary(dev, ["ctrl+rightbracket"], "single")
+    let (sum_turn, st_turn) = group_summary(dev, ["wheelup", "wheeldown"], "wheel")
+    let turn_target = if is_au_knob_turn(sel) { sel.clone() } else { "wheelup" }
+
+    v.col("au05-wrap", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.stack("au05-stage", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+            if s.au05_img.raw != 0u32 {
+                v.row("au05-art", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+                    v.spacer("l", fixed(140.0), fixed(1.0))
+                    v.image("au05-img", ui.Size { w: 216.0, h: 380.0 }, s.au05_img)
+                }
+            }
+            let dev_copy = dev.clone()
+            let sel_copy = sel.clone()
+            v.canvas_static("au05-canvas", ui.Size { w: 496.0, h: 380.0 }) { mut c =>
+                paint_au05(mut c, dev_copy, sel_copy)
+            }
+            v.row("au05-rails", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+                v.col("left-rail", ui.Box { w: fixed(140.0), h: fixed(380.0), gap: 4.0, pad: ui.Insets { left: 0.0, top: 168.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    hotspot_card(mut v, "voice", "Voice (K1)", sum_k1, sel == "voice", st_k1, "voice")
+                    hotspot_card(mut v, "enter", "Confirm (K2)", sum_k2, sel == "enter", st_k2, "enter")
+                    hotspot_card(mut v, "cancel", "Cancel (K3)", sum_k3, sel == "ctrl+c", st_k3, "ctrl+c")
+                }
+                v.rect("au-hit", ui.Box { w: fixed(216.0), h: fixed(380.0) })
+                let cur_sel = sel.clone()
+                v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+                    if ev.kind is .Down { button: .Left, .. } {
+                        if hit_au05(ev.x, ev.y, cur_sel) is .Some(target) {
+                            return .Send(.SelectControl { input: target })
+                        }
+                    }
+                    .Pass
+                }
+                v.col("right-rail", ui.Box { w: fixed(140.0), h: fixed(380.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 54.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    hotspot_card(mut v, "knob-press", "Knob press", sum_press, sel == "ctrl+rightbracket", st_press, "ctrl+rightbracket")
+                    hotspot_card(mut v, "knob-turn", "Knob turn", sum_turn, is_au_knob_turn(sel), st_turn, turn_target)
+                    v.spacer("sp", .Fill, fixed(44.0))
+                    v.col("legend", ui.Box { gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        legend_dot(mut v, "m", 0x87e3cb, "Mapped")
+                        if dev.selected > 0 { legend_dot(mut v, "i", 0x7db3e8, "Inherited") }
+                        legend_dot(mut v, "d", 0x4b5b73, "OS default")
+                    }
+                }
+            }
+        }
+        let customs = custom_au_inputs(dev.profiles[dev.selected])
+        v.row("custom-bar", ui.Box { w: fixed(496.0), gap: 8.0, align: .Center }) { mut v =>
+            v.label_styled("Custom chords:", v.style(muted()))
+            for i in 0..customs.len() {
+                let c_in = customs[i]
+                let label = if c_in == "" { "(new)" } else { format_action(c_in) }
+                button(mut v, "custom-$i", label, sel == c_in, .SelectControl { input: c_in.clone() })
+            }
+            button(mut v, "add-custom", "+ Custom", false, .AddCustomAuRow)
+        }
+    }
+}
+
+priv fn chip_style(active: bool, mapped: bool) -> ui.Style {
+    ui.Style {
+        radius: 7.0,
+        pad: ui.Insets.xy(9.0, 6.0),
+        bg: ink(if active { 0x87e3cb } else if mapped { 0x26383a } else { 0x262f3d }),
+        color: ink(if active { 0x102a29 } else if mapped { 0xbdebe0 } else { 0xdbe5f0 }),
+        hover_bg: ink(if active { 0xa6efd9 } else { 0x364458 }),
+        pressed_bg: ink(0xc1e2ff),
+        pressed_color: ink(0x111a28),
+        border_w: if !active && mapped { 1.0 } else { 0.0 },
+        border: ink(0x45706a),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.0, align: .Center }
+    }
+}
+
+priv struct SubTarget { key: str, label: str, input: str }
+priv struct Preset { label: str, action: str }
+
+priv fn sub_button(mut v: ui.View<Msg>, dev: Device, item: SubTarget, selected: str) {
+    let (action, _) = resolved_binding(dev, item.input)
+    let st = v.style(chip_style(selected == item.input, action != ""))
+    v.button_box(item.key, item.label, .Fill, fixed(30.0), st, .SelectControl { input: item.input.clone() })
+}
+
+priv fn sub_controls(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let sel = active_input(s)
+    if s.device == 1 && is_mx_gesture(sel) {
+        v.col("gesture-pad", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("top", ui.Box { gap: 5.0 }) { mut v =>
+                v.spacer("l", .Fill, fixed(1.0))
+                sub_button(mut v, dev, SubTarget { key: "up", label: "↑ Up", input: "gestureup" }, sel)
+                v.spacer("r", .Fill, fixed(1.0))
+            }
+            v.row("mid", ui.Box { gap: 5.0 }) { mut v =>
+                sub_button(mut v, dev, SubTarget { key: "left", label: "← Left", input: "gestureleft" }, sel)
+                sub_button(mut v, dev, SubTarget { key: "tap", label: "Tap", input: "gesture" }, sel)
+                sub_button(mut v, dev, SubTarget { key: "right", label: "Right →", input: "gestureright" }, sel)
+            }
+            v.row("bot", ui.Box { gap: 5.0 }) { mut v =>
+                v.spacer("l", .Fill, fixed(1.0))
+                sub_button(mut v, dev, SubTarget { key: "down", label: "↓ Down", input: "gesturedown" }, sel)
+                v.spacer("r", .Fill, fixed(1.0))
+            }
+        }
+    } else if s.device == 1 && is_mx_thumb_wheel(sel) {
+        v.row("thumb-sub", ui.Box { gap: 6.0 }) { mut v =>
+            sub_button(mut v, dev, SubTarget { key: "tl", label: "← Thumb left", input: "thumbleft" }, sel)
+            sub_button(mut v, dev, SubTarget { key: "tr", label: "Thumb right →", input: "thumbright" }, sel)
+        }
+    } else if s.device == 1 && is_mx_main_wheel(sel) {
+        v.row("wheel-sub", ui.Box { gap: 6.0 }) { mut v =>
+            sub_button(mut v, dev, SubTarget { key: "wu", label: "↑ Wheel up", input: "wheelup" }, sel)
+            sub_button(mut v, dev, SubTarget { key: "wd", label: "↓ Wheel down", input: "wheeldown" }, sel)
+        }
+    } else if s.device == 0 && is_au_knob_turn(sel) {
+        v.row("knob-sub", ui.Box { gap: 6.0 }) { mut v =>
+            sub_button(mut v, dev, SubTarget { key: "ccw", label: "↺ Counter-CW", input: "wheelup" }, sel)
+            sub_button(mut v, dev, SubTarget { key: "cw", label: "↻ Clockwise", input: "wheeldown" }, sel)
+        }
+    }
+}
+
+priv fn preset_row(mut v: ui.View<Msg>, key: str, input: str, current: str, left: Preset, right: Preset) {
+    v.row(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("a", left.label, .Fill, fixed(30.0), v.style(chip_style(current == left.action, false)), .SetControlAction { input: input.clone(), action: left.action.clone() })
+        v.button_box("b", right.label, .Fill, fixed(30.0), v.style(chip_style(current == right.action, false)), .SetControlAction { input: input.clone(), action: right.action.clone() })
+    }
+}
+
+priv fn shortcut_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
+    let rec_bg: u32 = if s.recording { 0x3b2f1c } else { 0x243144 }
+    let rec_border: u32 = if s.recording { 0xf2c97d } else { 0x455a77 }
+    let rec_text_rgb: u32 = if s.recording { 0xf7d894 } else { 0xe9f0f8 }
+    let rec_label = if s.recording { "Press keys now... (Esc cancels)" } else { "Record keyboard shortcut" }
+    let rec_st = v.style(ui.Style {
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 9.0),
+        bg: ink(rec_bg),
+        hover_bg: ink(if s.recording { 0x463822 } else { 0x2e3f57 }),
+        border_w: 1.5,
+        border: ink(rec_border),
+        color: ink(rec_text_rgb),
+        font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 12.5, align: .Center }
+    })
+    v.button_box("recorder", rec_label, .Fill, fixed(36.0), rec_st, if s.recording { .CancelRecord } else { .StartRecord })
+    if s.recording {
+        v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change())) { move ev =>
+            if ev.kind is .Blur { return .Send(.CancelRecord) }
+            if capture_key_event(ev) is .Some(chord_str) {
+                if chord_str == "" { return .Send(.CancelRecord) }
+                return .Send(.RecordKey { action: chord_str })
+            }
+            .Take
+        }
+    }
+    v.label_styled("Quick presets", v.style(muted()))
+    if std.os.macos() {
+        preset_row(mut v, "p1", input, direct, Preset { label: "Back  ⌘[", action: "mod+leftbracket" }, Preset { label: "Forward  ⌘]", action: "mod+rightbracket" })
+        preset_row(mut v, "p2", input, direct, Preset { label: "Spotlight  ⌘Space", action: "mod+space" }, Preset { label: "Apps  ⌘Tab", action: "mod+tab" })
+        preset_row(mut v, "p3", input, direct, Preset { label: "Prev Space  ⌃←", action: "ctrl+left" }, Preset { label: "Next Space  ⌃→", action: "ctrl+right" })
+        preset_row(mut v, "p4", input, direct, Preset { label: "Mission Ctrl  ⌃↑", action: "ctrl+up" }, Preset { label: "App Exposé  ⌃↓", action: "ctrl+down" })
+        preset_row(mut v, "p5", input, direct, Preset { label: "Copy  ⌘C", action: "mod+c" }, Preset { label: "Paste  ⌘V", action: "mod+v" })
+        preset_row(mut v, "p6", input, direct, Preset { label: "New Tab  ⌘T", action: "mod+t" }, Preset { label: "Close  ⌘W", action: "mod+w" })
+    } else {
+        preset_row(mut v, "p1", input, direct, Preset { label: "Back  Alt+←", action: "alt+left" }, Preset { label: "Forward  Alt+→", action: "alt+right" })
+        preset_row(mut v, "p2", input, direct, Preset { label: "Launcher  Super+Spc", action: "meta+space" }, Preset { label: "Switch  Alt+Tab", action: "alt+tab" })
+        preset_row(mut v, "p3", input, direct, Preset { label: "Prev WS  Ctrl+←", action: "ctrl+left" }, Preset { label: "Next WS  Ctrl+→", action: "ctrl+right" })
+        preset_row(mut v, "p4", input, direct, Preset { label: "Copy  Ctrl+C", action: "ctrl+c" }, Preset { label: "Paste  Ctrl+V", action: "ctrl+v" })
+        preset_row(mut v, "p5", input, direct, Preset { label: "New Tab  Ctrl+T", action: "ctrl+t" }, Preset { label: "Close  Ctrl+W", action: "ctrl+w" })
+    }
+}
+
+priv fn mouse_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
+    preset_row(mut v, "m1", input, direct, Preset { label: "Middle click", action: "middleclick" }, Preset { label: "Back click", action: "backclick" })
+    preset_row(mut v, "m2", input, direct, Preset { label: "Forward click", action: "forwardclick" }, Preset { label: "Scroll left", action: "scrollleft" })
+    preset_row(mut v, "m3", input, direct, Preset { label: "Scroll right", action: "scrollright" }, Preset { label: "Wheel up", action: "wheelup" })
+    v.row("m4", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("wd", "Wheel down", .Fill, fixed(30.0), v.style(chip_style(direct == "wheeldown", false)), .SetControlAction { input: input.clone(), action: "wheeldown" })
+        v.spacer("sp", .Fill, fixed(1.0))
+    }
+}
+
+priv fn light_inspector(s: Editor, input: str, mut v: ui.View<Msg>) {
+    if s.cfg.lights.is_empty() {
+        v.text("nolights", "No Elgato Key Lights configured yet. Open Lights and click Find lights first.", v.style(muted()))
+        button(mut v, "goto-lights", "Open Lights tab", false, .ShowLights)
+        return
+    }
+    let tgt = if s.light_target == "all" || s.cfg.lights.contains(s.light_target) { s.light_target.clone() } else { "all" }
+    let kind = s.light_kind.clone()
+    let val = s.light_val.clone()
+    v.label_styled("Target light", v.style(muted()))
+    v.row("targets", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("all", "All", .Hug, fixed(28.0), v.style(chip_style(tgt == "all", false)),
+            .SetLightDraft { target: "all", kind: kind.clone(), value: val.clone() })
+        for name in s.cfg.lights.keys_view() {
+            v.button_box("l-$name", name, .Hug, fixed(28.0), v.style(chip_style(tgt == name, false)),
+                .SetLightDraft { target: name.clone(), kind: kind.clone(), value: val.clone() })
+        }
+    }
+    v.label_styled("Action", v.style(muted()))
+    v.row("modes1", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("tog", "Toggle", .Fill, fixed(30.0), v.style(chip_style(kind == "toggle", false)),
+            .SetLightDraft { target: tgt.clone(), kind: "toggle", value: val.clone() })
+        v.button_box("on", "On", .Fill, fixed(30.0), v.style(chip_style(kind == "on", false)),
+            .SetLightDraft { target: tgt.clone(), kind: "on", value: val.clone() })
+        v.button_box("off", "Off", .Fill, fixed(30.0), v.style(chip_style(kind == "off", false)),
+            .SetLightDraft { target: tgt.clone(), kind: "off", value: val.clone() })
+    }
+    v.row("modes2", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("br", "Brightness %", .Fill, fixed(30.0), v.style(chip_style(kind == "brightness", false)),
+            .SetLightDraft { target: tgt.clone(), kind: "brightness", value: if kind == "brightness" { val.clone() } else { "60" } })
+        v.button_box("kt", "Temp K", .Fill, fixed(30.0), v.style(chip_style(kind == "temperature", false)),
+            .SetLightDraft { target: tgt.clone(), kind: "temperature", value: if kind == "temperature" { val.clone() } else { "4500" } })
+    }
+    if kind == "brightness" {
+        v.row("bvals", ui.Box { gap: 6.0 }) { mut v =>
+            for lvl in ["25", "50", "75", "100"] {
+                v.button_box("b-$lvl", "$lvl%", .Fill, fixed(28.0), v.style(chip_style(val == lvl, false)),
+                    .SetLightDraft { target: tgt.clone(), kind: "brightness", value: lvl.clone() })
+            }
+        }
+    } else if kind == "temperature" {
+        v.row("kvals", ui.Box { gap: 6.0 }) { mut v =>
+            for k in ["3200", "4500", "5600", "6500"] {
+                v.button_box("k-$k", "${k}K", .Fill, fixed(28.0), v.style(chip_style(val == k, false)),
+                    .SetLightDraft { target: tgt.clone(), kind: "temperature", value: k.clone() })
+            }
+        }
+    }
+    let _ = input
+}
+
+priv fn special_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
+    v.button_box("fn", "Fn key (Hold-to-Talk)", .Fill, fixed(32.0), v.style(chip_style(direct == "fn", false)),
+        .SetControlAction { input: input.clone(), action: "fn" })
+    v.button_box("mic", "Select AU05 microphone", .Fill, fixed(32.0), v.style(chip_style(direct == "mic", false)),
+        .SetControlAction { input: input.clone(), action: "mic" })
+    v.button_box("none", "Disable / suppress control", .Fill, fixed(32.0), v.style(chip_style(direct == "none", false)),
+        .SetControlAction { input: input.clone(), action: "none" })
+}
+
+priv fn command_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
+    let cmd_val = if direct.starts_with("exec:") { direct[5..].clone() } else { "" }
+    v.label_styled("Executable path or PATH name", v.style(muted()))
+    let target = input.clone()
+    v.field("exec-${s.inspector_rev}", "Executable", cmd_val, ui.FieldSpec {}) { move next =>
+        let act = if next.trim() == "" { "" } else { "exec:$next" }
+        Msg.SetControlActionRaw { input: target.clone(), action: act }
+    }
+    v.text("exec-note", "Runs directly without a shell (2 second timeout). Only load configs you trust.", v.style(muted()))
+}
+
+priv fn inspector_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let input = active_input(s)
+    let direct = lookup_binding(dev.profiles[dev.selected], input) ?? ""
+    let (resolved, inherited) = resolved_binding(dev, input)
+    let is_custom_au = s.device == 0 && !AU_STANDARD.contains(input)
+
+    v.scroll("inspector-pane", ui.Box { w: fixed(310.0), gap: 9.0, ..panel(mut v) }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("ctrl-title", control_title(s.device, input), .Fill, .Hug, v.style(title()))
+            if input != "" {
+                let id_st = v.style(ui.Style {
+                    radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), bg: ink(0x252f3f),
+                    color: ink(0x9aa7ba), font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
+                })
+                v.label_styled(input, id_st)
+            }
+        }
+        if is_custom_au {
+            v.row("custom-key", line()) { mut v =>
+                v.label_styled("Input", v.style(muted()))
+                let old_in = input.clone()
+                v.field("au-in-${s.inspector_rev}", "Chord", input, ui.FieldSpec {}) { move next =>
+                    Msg.RenameCustomAu { old_input: old_in.clone(), new_input: move next }
+                }
+            }
+        }
+        // Current effective binding summary + Reset button.
+        let status_line = if direct != "" { "Mapped: ${format_action(direct)}" }
+            else if inherited { "Inherited: ${format_action(resolved)}" }
+            else { "Using OS default" }
+        let status_rgb: u32 = if direct != "" { 0x87e3cb } else if inherited { 0x8dbce8 } else { 0x9aa7ba }
+        v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("cur", status_line, .Fill, .Hug, v.style(type_style(12.5, status_rgb, ui.FACE_MEDIUM)))
+            if direct != "" {
+                let clear_lbl = if dev.selected > 0 { "Use default" } else { "Clear" }
+                v.button_box("clear", clear_lbl, .Hug, fixed(26.0), v.style(chip_style(false, false)),
+                    .SetControlAction { input: input.clone(), action: "" })
+            }
+        }
+
+        // Sub-control pad for grouped controls (5-way gesture, wheels, knob turn).
+        sub_controls(s, dev, mut v)
+
+        // Action category tabs.
+        v.col("cats", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("c1", ui.Box { gap: 5.0 }) { mut v =>
+                v.button_box("t0", "Shortcut", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 0u8, false)), .SetActionTab { tab: 0u8 })
+                v.button_box("t1", "Mouse", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 1u8, false)), .SetActionTab { tab: 1u8 })
+                v.button_box("t2", "Lights", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 2u8, false)), .SetActionTab { tab: 2u8 })
+            }
+            v.row("c2", ui.Box { gap: 5.0 }) { mut v =>
+                v.button_box("t3", "Special", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 3u8, false)), .SetActionTab { tab: 3u8 })
+                v.button_box("t4", "Command", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 4u8, false)), .SetActionTab { tab: 4u8 })
+                v.button_box("t5", "OS default", .Fill, fixed(28.0), v.style(chip_style(s.action_tab == 5u8, false)), .SetActionTab { tab: 5u8 })
+            }
+        }
+
+        if s.action_tab == 0u8 { shortcut_inspector(s, input, direct, mut v) }
+        else if s.action_tab == 1u8 { mouse_inspector(input, direct, mut v) }
+        else if s.action_tab == 2u8 { light_inspector(s, input, mut v) }
+        else if s.action_tab == 3u8 { special_inspector(input, direct, mut v) }
+        else if s.action_tab == 4u8 { command_inspector(s, input, direct, mut v) }
+        else {
+            let note = if dev.selected > 0 { "Inherits the Defaults mapping for this control." }
+                else { "Leaves this control with macOS / Linux (not diverted)." }
+            v.text("def-note", note, v.style(muted()))
+            if direct != "" {
+                button(mut v, "set-def", "Reset to OS default", false, .SetControlAction { input: input.clone(), action: "" })
+            }
+        }
+
+        // Direct raw action field so power users can type any valid Knurl action string.
+        v.col("raw-wrap", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.label_styled("Raw config value", v.style(muted()))
+            let target = input.clone()
+            v.field("raw-${s.inspector_rev}", "Action string", direct, ui.FieldSpec {}) { move value =>
+                Msg.SetControlActionRaw { input: target.clone(), action: move value }
+            }
+            if direct != "" {
+                let ok = if direct.starts_with("light:") { valid_light_action(direct, s.cfg.lights) } else { action_ok(direct) }
+                if !ok {
+                    v.label_styled("Invalid action syntax", v.style(type_style(11.5, 0xffac97, ui.FACE_MEDIUM)))
+                }
+            }
+        }
+    }
+}
+
+priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let p = dev.selected
+    let profile = dev.profiles[p]
+    v.row("workspace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("profiles", ui.Box { w: fixed(158.0), ..panel(mut v) }) { mut v =>
+            v.label_styled("Profiles", v.style(title()))
+            v.scroll("apps-${s.device}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for i in 0..dev.profiles.len() {
+                    let name = dev.profiles[i].name
+                    let label = if i == 0 { "Defaults" } else if name == "" { "New app" } else { name.clone() }
+                    v.button_box("profile-$i", label, .Fill, fixed(34.0), v.style(control(i == p)), .Open { index: i })
+                }
+            }
+            v.button_box("add-app", "+ App override", .Fill, fixed(34.0), v.style(control(false)), .AddApp)
+        }
+        v.col("stage-pane", ui.Box { align: .Center, ..panel(mut v) }) { mut v =>
+            if p == 0 {
+                let heading = if s.device == 1 { "MX Master 4" } else { "AU05 Vibe Key" }
+                v.row("stage-head", ui.Box { align: .Center }) { mut v =>
+                    v.text_box("t", heading, .Fill, .Hug, v.style(title()))
+                    v.label_styled("Click a control to edit", v.style(muted()))
+                }
+            } else {
+                v.row("app-bar", line()) { mut v =>
+                    v.label("App ID")
+                    v.field("name-${s.revision}-$p", "com.apple.Terminal", profile.name, ui.FieldSpec {}) { move value => Msg.Rename { value: move value } }
+                    button(mut v, "remove", "Delete app", false, .DropApp)
+                }
+            }
+            if s.device == 1 { mx4_diagram(s, dev, mut v) }
+            else { au05_diagram(s, dev, mut v) }
+        }
+        inspector_view(s, dev, mut v)
+    }
+}

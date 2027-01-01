@@ -55,65 +55,11 @@ priv fn hardware(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
-// Include the revision so deleting a row cannot transfer its undo stack to a neighbor.
-priv fn editor_key(s: Editor) -> str {
-    "editor-${s.device}-${s.cfg.devices[s.device].selected}-${s.revision}"
-}
-
-priv fn mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
-    let p = dev.selected
-    let profile = dev.profiles[p]
-    v.row("workspace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.col("profiles", ui.Box { w: fixed(182.0), ..panel(mut v) }) { mut v =>
-            v.label_styled("Mappings", v.style(title()))
-            v.scroll("apps-${s.device}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-                for i in 0..dev.profiles.len() {
-                    let name = dev.profiles[i].name
-                    let label = if i == 0 { "Defaults" } else if name == "" { "New app" } else { name.clone() }
-                    v.button_box("profile-$i", label, .Fill, fixed(34.0), v.style(control(i == p)), .Open { index: i })
-                }
-            }
-            v.button_box("add-app", "+ App override", .Fill, fixed(34.0), v.style(control(false)), .AddApp)
-        }
-        v.col(editor_key(s), panel(mut v)) { mut v =>
-            if p == 0 { v.label_styled("Default mappings", v.style(title())) }
-            else {
-                v.row("app", line()) { mut v =>
-                    v.label("App ID")
-                    v.field("name", "App ID", profile.name, ui.FieldSpec {}) { move value => Msg.Rename { value: move value } }
-                    button(mut v, "remove", "Delete app", false, .DropApp)
-                }
-                v.label_styled("Other inputs inherit the defaults.", v.style(muted()))
-            }
-            let hint = if s.device == 0 { "Inputs: voice, enter, ctrl+c, wheelup, wheeldown or another key chord" }
-                else { "Inputs: $MX_INPUTS" }
-            v.text("inputs", hint, v.style(muted()))
-            v.text("actions", "Actions: fn, mod+r, mic, none, light:all:toggle, exec:command, middleclick, backclick, forwardclick, scrollleft, scrollright", v.style(muted()))
-            v.row("head", line()) { mut v =>
-                v.text_box("input", "Input", fixed(156.0), .Hug, ui.StyleId.none())
-                v.text_box("action", "Action", .Fill, .Hug, ui.StyleId.none())
-                button(mut v, "add", "+ Add row", false, .AddRow)
-            }
-            v.scroll("bindings", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-                if profile.rows.is_empty() { v.label_styled("No mappings yet. Add a row to begin.", v.style(muted())) }
-                for i in 0..profile.rows.len() {
-                    v.row_ix(i, line()) { mut v =>
-                        v.field("input", "Input ${i + 1}", profile.rows[i].input, ui.FieldSpec { w: fixed(156.0) }) { move value => Msg.Input { index: i, value: move value } }
-                        v.field("action", "Action ${i + 1}", profile.rows[i].action, ui.FieldSpec {}) { move value => Msg.Action { index: i, value: move value } }
-                        button(mut v, "remove", "Remove", false, .DropRow { index: i })
-                    }
-                }
-            }
-        }
-    }
-}
-
 priv fn draw(s: Editor, mut v: ui.View<Msg>) {
-    if !s.locked {
+    if !s.locked && !s.recording {
         let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
         v.key(.Char { ch: 's' }, mods, .Save)
         v.key(.Enter, mods, .Validate)
-        if !s.lighting && !s.hardware && !s.cameras { v.key(.Char { ch: 'n' }, mods, .AddRow) }
     }
     let bg = v.style(ui.Style { bg: ink(0x121720) })
     v.col("knurl", ui.Box { h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
@@ -133,7 +79,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
             v.label_styled("Read only", v.style(title()))
             v.text("why", s.status, v.style(muted()))
         } else {
-            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
+            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { visual_mappings_view(s, s.cfg.devices[s.device], mut v) }
             v.row("footer", line()) { mut v =>
                 let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
                 let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
@@ -146,39 +92,62 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
+priv extern service DeviceAssets {
+    fn width(id: u32) -> u32 = "kn_asset_w"
+    fn height(id: u32) -> u32 = "kn_asset_h"
+    fn decode(id: u32, mut out: [u8]) -> i32 = "kn_asset_rgba"
+}
+
+priv fn upload_asset(mut sh: ui.Window, id: u32) -> ui.ImageId needs { DeviceAssets, ui.WindowHost } {
+    let w = DeviceAssets.width(id).to_u64()
+    let h = DeviceAssets.height(id).to_u64()
+    if w == 0u64 || h == 0u64 { return ui.ImageId.none() }
+    let buf = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let got = DeviceAssets.decode(id, mut buf)
+    if got <= 0 || got.to_u64() != buf.len() { return ui.ImageId.none() }
+    sh.upload_image(buf.view_of(), w, h)
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, LightJob } {
+    provide { std.sys.Host, ui.WindowHost, LightJob, DeviceAssets } {
         let s = start(config_path())
         if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
             update(mut s, .ShowCameras)
         }
-        ui.app.run("Knurl", 820.0, 570.0, move s, draw) { mut state, move msg, mut cmds =>
+        let sh = ui.Window.open(1080.0, 700.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        s.mx4_img = upload_asset(mut sh, 0u32)
+        s.au05_img = upload_asset(mut sh, 1u32)
+        let scene = ui.Scene.new<Msg>(1080.0, 700.0)
+        sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             if msg is .Request { command } {
                 request_lights(mut state, command, mut cmds)
-                return
+                return cmds
             }
             if msg is .Poll {
                 poll_lights(mut state, mut cmds)
-                return
+                return cmds
             }
             let refresh = msg is .ShowLights
             let cameras = msg is .ShowCameras
             let app = msg is .AddApp
-            let row = msg is .AddRow
+            let rec = msg is .StartRecord
             update(mut state, move msg)
             if cameras { request_lights(mut state, "camera-list", mut cmds) }
             if refresh && !state.cfg.lights.is_empty() && !state.dirty {
                 request_lights(mut state, "all:status", mut cmds)
             }
-            if !state.locked && (app || row) {
-                let editor = ui.key("knurl").child("workspace").child(editor_key(state))
-                if app { cmds.focus(editor.child("app").child("name")) }
-                else {
-                    let dev = state.cfg.devices[state.device]
-                    let last = dev.profiles[dev.selected].rows.len() - 1
-                    cmds.focus(editor.child("bindings").index(last).child("input"))
+            if !state.locked {
+                if app {
+                    let p = state.cfg.devices[state.device].selected
+                    cmds.focus(ui.key("knurl").child("workspace").child("stage-pane").child("app-bar").child("name-${state.revision}-$p"))
+                } else if rec {
+                    cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
                 }
             }
+            cmds
         }
+        0u8
     }
 }

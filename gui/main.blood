@@ -16,6 +16,16 @@ priv struct Editor {
     error: bool = false
     status: str = ""
     revision: u64 = 0
+    mx_control: str = "back"
+    au_control: str = "voice"
+    recording: bool = false
+    action_tab: u8 = 0u8
+    inspector_rev: u64 = 0
+    light_target: str = "all"
+    light_kind: str = "toggle"
+    light_val: str = "60"
+    mx4_img: ui.ImageId = ui.ImageId.none()
+    au05_img: ui.ImageId = ui.ImageId.none()
 }
 
 priv enum Msg {
@@ -41,6 +51,16 @@ priv enum Msg {
     Input { index: u64, value: str }
     Action { index: u64, value: str }
     Setting { index: u64, value: str }
+    SelectControl { input: str }
+    SetControlAction { input: str, action: str }
+    SetControlActionRaw { input: str, action: str }
+    SetActionTab { tab: u8 }
+    StartRecord
+    CancelRecord
+    RecordKey { action: str }
+    SetLightDraft { target: str, kind: str, value: str }
+    AddCustomAuRow
+    RenameCustomAu { old_input: str, new_input: str }
     Validate
     Save
 }
@@ -101,6 +121,7 @@ priv fn start(path: str) -> Editor needs { std.sys.Fs } {
         std.json.Bad { .. } | std.Malformed { .. } => { s.status = "Malformed or unsupported JSON"; s.locked = true }
         std.sys.IoError { .. } => { s.status = "Cannot read this file"; s.locked = true }
     }
+    if !s.locked { sync_inspector(mut s) }
     s
 }
 
@@ -132,9 +153,16 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     let d = s.device
     let p = s.cfg.devices[d].selected
     match move msg {
-        .Select { device, hardware } => { s.device = device; s.hardware = hardware; s.lighting = false; s.cameras = false; return }
-        .ShowLights => { s.lighting = true; s.cameras = false; return }
-        .ShowCameras => { s.lighting = false; s.cameras = true; return }
+        .Select { device, hardware } => {
+            s.device = device
+            s.hardware = hardware
+            s.lighting = false
+            s.cameras = false
+            sync_inspector(mut s)
+            return
+        }
+        .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; return }
+        .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; return }
         .AddCamera { item } => {
             if has_camera(s.cfg.camera.sources, item.id) || s.cfg.camera.sources.len() >= 8 { return }
             s.cfg.camera.sources.push(move item)
@@ -162,7 +190,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             choose_light(mut s.panel, "all")
         }
         .Request { .. } | .Poll => return
-        .Open { index } => { s.cfg.devices[d].selected = index; return }
+        .Open { index } => { s.cfg.devices[d].selected = index; sync_inspector(mut s); return }
         .Validate => {
             let why = problem(s.cfg)
             s.error = why != ""
@@ -181,12 +209,14 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             let next = s.cfg.devices[d].profiles.len()
             s.cfg.devices[d].profiles.push(Profile {})
             s.cfg.devices[d].selected = next
+            sync_inspector(mut s)
         }
         .DropApp => {
             if p == 0 { return }
             s.cfg.devices[d].profiles.try_remove(p)
             s.cfg.devices[d].selected = 0
             s.revision += 1
+            sync_inspector(mut s)
         }
         .Rename { value } => s.cfg.devices[d].profiles[p].name = move value
         .AddRow => s.cfg.devices[d].profiles[p].rows.push(Binding {})
@@ -197,6 +227,58 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
         .Input { index, value } => s.cfg.devices[d].profiles[p].rows[index].input = move value
         .Action { index, value } => s.cfg.devices[d].profiles[p].rows[index].action = move value
         .Setting { index, value } => s.cfg.settings[index] = move value
+        .SelectControl { input } => {
+            if d == 1 { s.mx_control = move input } else { s.au_control = move input }
+            sync_inspector(mut s)
+            return
+        }
+        .SetControlAction { input, action } => {
+            set_binding(mut s.cfg.devices[d].profiles[p], input, action)
+            sync_inspector(mut s)
+        }
+        .SetControlActionRaw { input, action } => {
+            set_binding(mut s.cfg.devices[d].profiles[p], input, action)
+            s.recording = false
+        }
+        .SetActionTab { tab } => { s.action_tab = tab; s.recording = false; return }
+        .StartRecord => { s.recording = true; s.action_tab = 0u8; return }
+        .CancelRecord => { s.recording = false; return }
+        .RecordKey { action } => {
+            let target = active_input(s)
+            set_binding(mut s.cfg.devices[d].profiles[p], target, action)
+            sync_inspector(mut s)
+        }
+        .SetLightDraft { target, kind, value } => {
+            s.light_target = target.clone()
+            s.light_kind = kind.clone()
+            s.light_val = value.clone()
+            let cmd = if kind == "brightness" || kind == "temperature" {
+                "light:$target:$kind:$value"
+            } else {
+                "light:$target:$kind"
+            }
+            let input = active_input(s)
+            set_binding(mut s.cfg.devices[d].profiles[p], input, cmd)
+            s.recording = false
+            s.inspector_rev += 1
+        }
+        .AddCustomAuRow => {
+            if d != 0 { return }
+            if lookup_binding(s.cfg.devices[0].profiles[p], "").is_none() {
+                s.cfg.devices[0].profiles[p].rows.push(Binding {})
+            }
+            s.au_control = ""
+            sync_inspector(mut s)
+        }
+        .RenameCustomAu { old_input, new_input } => {
+            if d != 0 { return }
+            if lookup_binding(s.cfg.devices[0].profiles[p], old_input).is_some() {
+                rename_binding(mut s.cfg.devices[0].profiles[p], old_input, new_input.clone())
+            } else if new_input != "" {
+                s.cfg.devices[0].profiles[p].rows.push(Binding { input: new_input.clone(), action: "" })
+            }
+            s.au_control = move new_input
+        }
     }
     s.dirty = true
     s.error = false
