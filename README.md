@@ -6,6 +6,8 @@ A small peripheral manager for macOS and Linux, written in [Blood](https://blood
 
 ## Quick start
 
+Run `knurl` for a short command guide. `knurl help lights`, `knurl lights --help` and `knurl lights -h` open the same page without contacting your lights. Every public command has help. Output is plain when piped, when `TERM=dumb` or when `NO_COLOR` is set. A typo can produce a suggestion, but Knurl never runs the correction for you.
+
 For a single macOS app, use the [desktop install](#desktop-install) below. For the CLI and standalone editor, use Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-tap/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/tap/knurl` first.
 
 ```sh
@@ -30,7 +32,7 @@ Linux releases require glibc 2.36+ for the CLI and camera helper, and 2.38+ for 
 
 These packages apply to releases with the corresponding assets, not v0.3.0. Check the [release downloads](https://github.com/nicknisi/knurl/releases/latest) first. Choose **one** installer. Don't run a second manager in a terminal if your menu already started one. Maintainers: see [packaging and release setup](packaging/README.md).
 
-**macOS:** When a signed `Knurl.app.zip` is available, install with `brew install --cask nicknisi/tap/knurl` or put the extracted `Knurl.app` in `/Applications`. The cask includes both CLI commands. It should not be installed alongside the formula. Open Knurl for the menu bar controls. The first signed release needs Apple credentials; the CLI archive alone doesn't install the app. To build the menu locally, run `make app` and open `dist/Knurl (local).app`. This development build cannot activate the camera extension.
+**macOS:** The Homebrew formula includes the menu bar app starting with 0.4.0_1. Run `knurl desktop` to start it or `knurl-gui` for settings alone. No extra install command is needed. The virtual camera extension requires the signed build. When a signed `Knurl.app.zip` is available, install the cask **instead** of the formula with `brew install --cask nicknisi/tap/knurl`. The plain CLI archive doesn't install the app. For a local build run `make app` and open `dist/Knurl (local).app`.
 
 **Arch (x86-64):** Install the verified release with `sudo pacman -U ./knurl-bin-<version>-1-x86_64.pkg.tar.zst`. The `knurl-bin` AUR recipe is also generated on release; AUR publication requires maintainer credentials. Install `libayatana-appindicator` for the optional tray and use `pacman -Qi knurl-bin` for other optional dependencies.
 
@@ -53,7 +55,7 @@ No config file is required. Connect an AU05 or pair an MX Master 4 over Bluetoot
 - **Key Lights:** run `knurl lights` separately when you want them. The input manager doesn't scan your network.
 - **Virtual camera (experimental):** choose your cameras in priority order in the editor. See [Knurl Camera](#knurl-camera) for one-time system approval.
 
-Knurl adds only the approved section to `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). It preserves other sections, including lights, and follows existing dotfile symlinks. Customize in `knurl-gui` or edit the JSON. For a fixed set of devices, pass a path to `knurl run FILE`. Explicit profiles, noninteractive sessions and login startup only manage configured devices. Use `knurl check` to validate a saved profile.
+Knurl adds only the approved section to `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). It preserves other sections, including lights, and follows existing dotfile symlinks. Customize in `knurl-gui` or edit the JSON. `run`, `check`, `desktop`, `lights` and `camera` accept `--config FILE` immediately after the command. `run`, `check` and `desktop` also accept a bare file path. Explicit profiles, noninteractive sessions and login startup only manage configured devices. Use `knurl check` to validate a saved profile.
 
 Use `brew upgrade nicknisi/tap/knurl` or `mise upgrade github:nicknisi/knurl` to update. Restart the manager after upgrading. If you opted into [login startup](#start-at-login), rerun `knurl login on` after upgrades because the installed binary path may have changed.
 

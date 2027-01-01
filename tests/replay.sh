@@ -25,5 +25,6 @@ printf '#!/bin/sh\necho test\n' > active
 chmod +x active
 blood build --release --opt z
 KNURL_APP="$d/active" ./knurl run test.json
+python3 "$root/tests/cli.py"
 python3 "$root/tests/first-run.py"
 KNURL_REPLAY_SETUP=1 python3 "$root/tests/input-setup.py"
