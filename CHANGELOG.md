@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/nicknisi/knurl/compare/v0.6.0...v0.7.0) (2027-01-01)
+
+
+### Features
+
+* **mx4:** add smooth hi-res scrolling, full MX Master 4 hardware sliders, and macOS fixes ([#14](https://github.com/nicknisi/knurl/issues/14)) ([b97e385](https://github.com/nicknisi/knurl/commit/b97e385fc6e9bfffb9b78ff95a88e9c46918f250))
+
 ## [0.6.0](https://github.com/nicknisi/knurl/compare/v0.5.0...v0.6.0) (2027-01-01)
 
 
