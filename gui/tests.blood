@@ -64,7 +64,12 @@ test "reject ambiguous files and incomplete drafts" {
 
 test "validate chords and optional setting ranges" {
     assert !chord("shift+ctrl+x", false) && !chord("ctrl+", true)
-    assert action_ok("scrollright") && !action_ok("exec:")
+    assert action_ok("scrollright") && action_ok("missioncontrol") && !action_ok("exec:")
+    assert setting_ok(7, "75") && !setting_ok(7, "0") && !setting_ok(7, "101")
+    assert setting_ok(8, "60") && !setting_ok(8, "0")
+    assert setting_ok(9, "true") && !setting_ok(9, "yes")
+    assert setting_ok(10, "50") && setting_ok(11, "50") && !setting_ok(11, "0")
+    assert format_action("missioncontrol") == "Mission Control" && action_category("missioncontrol") == 3u8
     assert setting_ok(0, "") && setting_ok(0, "8000") && !setting_ok(0, "225")
     assert !setting_ok(1, "0") && !setting_ok(1, "51") && setting_ok(2, "0")
     assert !setting_ok(2, "101") && !setting_ok(3, "auto") && !setting_ok(4, "null")
@@ -292,7 +297,8 @@ priv fn test_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui
     let rec = msg is .StartRecord
     provide { std.sys.MemFs } { update(mut s, move msg) }
     if !s.locked && rec {
-        cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
+        let ws_root = if s.device == 1 { ui.key("knurl").child("mx4-page").child("workspace") } else { ui.key("knurl").child("workspace") }
+        cmds.focus(ws_root.child("inspector-pane").child("recorder"))
     }
     cmds
 }
@@ -313,19 +319,21 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab"},"apps":{"firefox":{"back":"alt+left"}}},"au05":{"keys":{"voice":"fn"}}}"#)?
         let s = start(path)
         update(mut s, .Select { device: 1 })
-        let w = ui.Scene.open<Msg>(512u64, 1080.0, 700.0)
+        let w = ui.Scene.open<Msg>(512u64, 1080.0, 760.0)
         w.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-        let ws = ui.key("knurl").child("workspace")
+        let mx_page = ui.key("knurl").child("mx4-page")
+        let ws = mx_page.child("workspace")
         let prof = rect_of(w, ws.child("profiles"))
         let stage_pane = rect_of(w, ws.child("stage-pane"))
         let insp = rect_of(w, ws.child("inspector-pane"))
+        let hw = rect_of(w, mx_page.child("hardware"))
         assert prof.x + prof.w < stage_pane.x
         assert stage_pane.x + stage_pane.w < insp.x
         assert insp.x + insp.w <= 1080.0
-        assert stage_pane.y + stage_pane.h <= 700.0
+        assert hw.y >= stage_pane.y + stage_pane.h
 
         // Verify MX4 hotspot cards align to canvas leader-line Y endpoints.
         let stage = ws.child("stage-pane").child("mx4-stage")
@@ -389,7 +397,8 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         // Switch to AU05 tab: verify AU05 hotspot cards align to straight key leaders and knob leaders.
         ui.dispatch_with(mut w, mut s, .Select { device: 0 }, draw, test_on_msg)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let au = ws.child("stage-pane").child("au05-wrap").child("au05-stage")
+        let au_ws = ui.key("knurl").child("workspace")
+        let au = au_ws.child("stage-pane").child("au05-wrap").child("au05-stage")
         let aur = rect_of(w, au)
         let aul = au.child("au05-rails").child("left-rail")
         let auright = au.child("au05-rails").child("right-rail")

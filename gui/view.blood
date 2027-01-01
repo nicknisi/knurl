@@ -26,30 +26,173 @@ priv fn button(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg
     v.button_styled(key, label, v.style(control(active)), move msg)
 }
 
-priv fn hardware(s: Editor, mut v: ui.View<Msg>) {
-    let names = ["DPI", "SmartShift", "Haptics", "Wheel mode", "Invert main wheel", "Invert thumb wheel", "High resolution"]
-    let hints = ["200 to 8000, in steps of 50", "1 to 50", "0 to 100"]
-    let values = ["", "false", "true"]
-    let labels = ["Keep", "Off", "On"]
-    let modes = ["", "ratchet", "free"]
-    let mode_labels = ["Keep", "Ratchet", "Free"]
-    v.scroll("hardware", panel(mut v)) { mut v =>
-        v.label_styled("Pointer & scrolling", v.style(title()))
-        v.label_styled("Leave a number blank or select Keep to leave that setting unchanged.", v.style(muted()))
-        for i in 0..SETTINGS.len() {
-            let value = s.cfg.settings[i]
-            v.row_ix(i, line()) { mut v =>
-                v.text_box("label", names[i], fixed(154.0), .Hug, ui.StyleId.none())
-                if i < 3 {
-                    v.field("number", names[i], value, ui.FieldSpec { w: fixed(110.0) }) { move next => Msg.Setting { index: i, value: move next } }
-                    v.label_styled(hints[i], v.style(muted()))
-                } else {
-                    for j in 0..3 {
-                        let next = if i == 3 { modes[j] } else { values[j] }
-                        let label = if i == 3 { mode_labels[j] } else { labels[j] }
-                        button(mut v, "option-$j", label, value == next, .Setting { index: i, value: next.clone() })
-                    }
+priv fn setting_chip(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    let st = ui.Style {
+        radius: 6.0, pad: ui.Insets.xy(10.0, 5.0),
+        bg: if active { ink(0x87e3cb) } else { ink(0x252e3c) },
+        color: if active { ink(0x102a29) } else { ink(0xdbe3ee) },
+        hover_bg: if active { ink(0xa6efd9) } else { ink(0x364357) },
+        pressed_bg: ink(0xc1e2ff), pressed_color: ink(0x111a28),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.0, align: .Center }
+    }
+    v.button_styled(key, label, v.style(st), move msg)
+}
+
+priv fn knurl_slider(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: f32,
+    spec: ui.kit.SliderSpec,
+    active: bool,
+    on_change: |f32| -> Msg,
+) {
+    let thumb_sz: f32 = 15.0
+    let width = spec.width
+    let ratio = ui.kit.slider_ratio(value, spec)
+    let travel = width - thumb_sz
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + thumb_sz * 0.5 } else { 0.0 }
+    let fill_rgb: u32 = if active { 0x87e3cb } else { 0x4b5c74 }
+    let thumb_rgb: u32 = if active { 0xf3f6fa } else { 0x8a9bb3 }
+
+    v.stack(key, ui.Box { w: fixed(width), h: fixed(22.0) }) { mut v =>
+        let act_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let owner = v.scope_id().child("action")
+        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
+        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
+        v.button_box("action", "", .Fill, .Fill, act_st, inc_msg.clone())
+        v.describe_label(label)
+        v.on_drag { ev: ui.DragEvent =>
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - thumb_sz
+            let r = if span > 0.0 { (ev.x - ev.rect.x - thumb_sz * 0.5) / span } else { 0.0 }
+            let next = ui.kit.slider_from_ratio(r, spec)
+            if active && next == value { .None } else { .Some(on_change(next)) }
+        }
+        v.on_key(.Left, ui.Mods {}, dec_msg.clone())
+        v.on_key(.Down, ui.Mods {}, move dec_msg)
+        v.on_key(.Right, ui.Mods {}, inc_msg.clone())
+        v.on_key(.Up, ui.Mods {}, move inc_msg)
+
+        v.stack("visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("track-row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                let track_st = v.style(ui.Style { corners: .Capsule, bg: ink(0x283344), clip_children: true })
+                v.row("track", ui.Box { w: .Fill, h: fixed(4.0), style: track_st }) { mut v =>
+                    let fill_st = v.style(ui.Style { corners: .Capsule, bg: ink(fill_rgb), opacity: if ratio > 0.0 { 1.0 } else { 0.0 } })
+                    v.col("fill", ui.Box { w: fixed(fill_w), h: .Fill, style: fill_st }) { mut _v => }
                 }
+            }
+            let tr_st = v.style(ui.Style { pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 } })
+            v.row("thumb-row", ui.Box { w: .Fill, h: .Fill, align: .Center, style: tr_st }) { mut v =>
+                let th_st = v.style(ui.Style {
+                    corners: .Circle, bg: ink(thumb_rgb), border_w: 1.5,
+                    border: ink(if active { 0x102a29 } else { 0x1c232e }), focus_for: owner
+                })
+                v.col("thumb", ui.Box { w: fixed(thumb_sz), h: fixed(thumb_sz), style: th_st }) { mut _v => }
+            }
+        }
+    }
+}
+
+priv fn slider_setting(
+    s: Editor,
+    mut v: ui.View<Msg>,
+    key: str,
+    index: u64,
+    label: str,
+    hint: str,
+    min: f32,
+    max: f32,
+    step: f32,
+    fallback: f32,
+    unit: str,
+) {
+    let raw = s.cfg.settings[index]
+    let parsed: Option<u64> = try std.num.parse_u64(raw)
+    let is_set = parsed.is_some()
+    let cur: f32 = if parsed is .Some(n) { n.to_f32() } else { fallback }
+    let readout = if parsed is .Some(n) {
+        if index == 2 && n == 0 { "Off" }
+        else if index == 1 && n == 50 { "50 (Ratchet)" }
+        else if unit == "" { "$n" }
+        else { "$n$unit" }
+    } else { "" }
+
+    let card_st = v.style(ui.Style { bg: ink(0x161c26), radius: 9.0, pad: ui.Insets.xy(13.0, 8.0), border_w: 1.0, border: ink(0x253042) })
+    v.col(key, ui.Box { gap: 5.0, style: card_st }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("lbl", label, .Fill, .Hug, v.style(type_style(13.0, 0xf1f5fa, ui.FACE_SEMIBOLD)))
+            if is_set { v.label_styled(readout, v.style(type_style(12.5, 0x87e3cb, ui.FACE_SEMIBOLD))) }
+            setting_chip(mut v, "keep", "Keep", !is_set, .Setting { index, value: "" })
+        }
+        v.row("ctrl", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let spec = ui.kit.SliderSpec { min, max, step, width: 300.0 }
+            knurl_slider(mut v, "sl", label, cur, spec, is_set) { next =>
+                let snapped = std.f32.round(next).to_u64()
+                Msg.Setting { index, value: "$snapped" }
+            }
+            v.text_box("hint", hint, .Fill, .Hug, v.style(type_style(11.0, 0x8a9bb3, ui.FACE_REGULAR)))
+        }
+    }
+}
+
+priv fn choice_setting(
+    s: Editor,
+    mut v: ui.View<Msg>,
+    key: str,
+    index: u64,
+    label: str,
+    hint: str,
+    opts: [str; 3],
+    labels: [str; 3],
+) {
+    let value = s.cfg.settings[index]
+    let card_st = v.style(ui.Style { bg: ink(0x161c26), radius: 9.0, pad: ui.Insets.xy(13.0, 7.5), border_w: 1.0, border: ink(0x253042) })
+    v.row(key, ui.Box { gap: 8.0, align: .Center, style: card_st }) { mut v =>
+        v.col("meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.label_styled(label, v.style(type_style(13.0, 0xf1f5fa, ui.FACE_SEMIBOLD)))
+            v.label_styled(hint, v.style(type_style(11.0, 0x8a9bb3, ui.FACE_REGULAR)))
+        }
+        for j in 0..opts.len() {
+            setting_chip(mut v, "opt-$j", labels[j], value == opts[j], .Setting { index, value: opts[j].clone() })
+        }
+    }
+}
+
+priv fn hardware(s: Editor, mut v: ui.View<Msg>) {
+    let bool_opts = ["", "false", "true"]
+    let bool_labels = ["Keep", "Off", "On"]
+    let mode_opts = ["", "ratchet", "free"]
+    let mode_labels = ["Keep", "Ratchet", "Free"]
+
+    v.col("hardware", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 16.0),
+        style: v.style(ui.Style { bg: ink(0x1c232e), radius: 12.0 }) }) { mut v =>
+        v.row("hw-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text_box("hw-title", "MX Master 4 Hardware & Sensitivity", .Fill, .Hug, v.style(title()))
+            v.label_styled("Drag any slider to customize, or Keep to leave unchanged", v.style(muted()))
+        }
+        v.row("hw-cols", ui.Box { gap: 14.0, align: .Start }) { mut v =>
+            v.col("left-col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.label_styled("POINTER, HAPTICS & FORCE", v.style(type_style(10.5, 0x87e3cb, ui.FACE_SEMIBOLD)))
+                slider_setting(s, mut v, "dpi", 0, "Pointer speed (DPI)", "200-8000", 200.0, 8000.0, 50.0, 1000.0, " DPI")
+                slider_setting(s, mut v, "haptics", 2, "Haptic feedback", "0 = Off", 0.0, 100.0, 1.0, 60.0, "%")
+                slider_setting(s, mut v, "thumb-force", 8, "Actions Ring press force", "Light-Firm", 1.0, 100.0, 1.0, 60.0, "%")
+                v.label_styled("WHEEL BEHAVIOR", v.style(type_style(10.5, 0x87e3cb, ui.FACE_SEMIBOLD)))
+                choice_setting(s, mut v, "smooth", 9, "Smooth pixel scroll", "Continuous hi-res vertical scroll", bool_opts, bool_labels)
+                choice_setting(s, mut v, "wheel-mode", 3, "Wheel mode", "MagSpeed ratchet or free-spin", mode_opts, mode_labels)
+                choice_setting(s, mut v, "hires", 6, "High resolution wheel", "15x fine sensor steps", bool_opts, bool_labels)
+            }
+            v.col("right-col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.label_styled("SCROLL & SMARTSHIFT SENSITIVITY", v.style(type_style(10.5, 0x87e3cb, ui.FACE_SEMIBOLD)))
+                slider_setting(s, mut v, "scroll-speed", 10, "Vertical scroll speed", "Smooth scroll", 1.0, 100.0, 1.0, 50.0, "%")
+                slider_setting(s, mut v, "thumb-speed", 11, "Thumb wheel speed", "Side-scroll", 1.0, 100.0, 1.0, 50.0, "%")
+                slider_setting(s, mut v, "smartshift", 1, "SmartShift threshold", "Lower = easier", 1.0, 50.0, 1.0, 12.0, "")
+                slider_setting(s, mut v, "scroll-force", 7, "Ratchet scroll force", "Notch stiffness", 1.0, 100.0, 1.0, 75.0, "%")
+                v.label_styled("SCROLL DIRECTION", v.style(type_style(10.5, 0x87e3cb, ui.FACE_SEMIBOLD)))
+                choice_setting(s, mut v, "inv-wheel", 4, "Invert main wheel", "Flip vertical direction", bool_opts, bool_labels)
+                choice_setting(s, mut v, "inv-thumb", 5, "Invert thumb wheel", "Flip horizontal direction", bool_opts, bool_labels)
             }
         }
     }
@@ -69,8 +212,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
             if !s.locked {
                 let inputs = !s.lighting && !s.cameras
                 button(mut v, "au", "AU05", inputs && s.device == 0, .Select { device: 0 })
-                button(mut v, "mx", "MX Master 4", inputs && s.device == 1 && !s.hardware, .Select { device: 1 })
-                button(mut v, "hardware", "MX settings", inputs && s.hardware, .Select { device: 1, hardware: true })
+                button(mut v, "mx", "MX Master 4", inputs && s.device == 1, .Select { device: 1 })
                 button(mut v, "lights", "Lights", s.lighting, .ShowLights)
                 button(mut v, "camera", "Camera", s.cameras, .ShowCameras)
             }
@@ -79,7 +221,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
             v.label_styled("Read only", v.style(title()))
             v.text("why", s.status, v.style(muted()))
         } else {
-            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { visual_mappings_view(s, s.cfg.devices[s.device], mut v) }
+            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else { visual_mappings_view(s, s.cfg.devices[s.device], mut v) }
             v.row("footer", line()) { mut v =>
                 let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
                 let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
@@ -114,12 +256,12 @@ pub fn main() -> u8 {
         if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
             update(mut s, .ShowCameras)
         }
-        let sh = ui.Window.open(1080.0, 700.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
+        let sh = ui.Window.open(1080.0, 760.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         s.mx4_img = upload_asset(mut sh, 0u32)
         s.au05_img = upload_asset(mut sh, 1u32)
-        let scene = ui.Scene.new<Msg>(1080.0, 700.0)
+        let scene = ui.Scene.new<Msg>(1080.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             if msg is .Request { command } {
                 request_lights(mut state, command, mut cmds)
@@ -139,11 +281,12 @@ pub fn main() -> u8 {
                 request_lights(mut state, "all:status", mut cmds)
             }
             if !state.locked {
+                let ws_root = if state.device == 1 { ui.key("knurl").child("mx4-page").child("workspace") } else { ui.key("knurl").child("workspace") }
                 if app {
                     let p = state.cfg.devices[state.device].selected
-                    cmds.focus(ui.key("knurl").child("workspace").child("stage-pane").child("app-bar").child("name-${state.revision}-$p"))
+                    cmds.focus(ws_root.child("stage-pane").child("app-bar").child("name-${state.revision}-$p"))
                 } else if rec {
-                    cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
+                    cmds.focus(ws_root.child("inspector-pane").child("recorder"))
                 }
             }
             cmds

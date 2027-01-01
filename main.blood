@@ -13,6 +13,8 @@ priv extern service Native {
     fn finish() = "kn_finish"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
     fn send(event: i32) -> bool = "kn_send"
+    fn scroll(dx: i32, dy: i32) -> bool = "kn_scroll"
+    fn mission_control() -> bool = "kn_mission_control"
     fn close() = "kn_close"
     @target(os: "macos")
     fn front(mut name: [u8]) -> u64 = "kn_front"
@@ -119,6 +121,7 @@ priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, 
         }
     }
     if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("knurl: microphone unavailable") }
+    if action == "missioncontrol" && !Native.mission_control() { std.sys.Stdio.eprintln("knurl: Mission Control unavailable on this platform") }
     if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
         std.sys.Stdio.eprintln("knurl: command failed: $action")
     }
@@ -247,6 +250,11 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                 std.sys.Stdio.eprintln("MX Master 4 connected")
                 if desktop { status_line("MX Master 4: connected") }
             } else if event == 1001 {
+                let (dx, dy) = mouse_scroll(mut mouse, packet)
+                if dx != 0 || dy != 0 {
+                    if !monitor && !Native.scroll(dx, dy) { return error("MX scroll output failed") }
+                    continue
+                }
                 for edge in mouse_events(mut mouse, packet) {
                     if !dispatch(mut state, mx, table, edge, monitor, path) { return error("MX output failed") }
                 }

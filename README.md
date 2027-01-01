@@ -88,7 +88,7 @@ make gui
 ./gui/knurlgui                           # or ./gui/knurlgui path/to/config.json
 ```
 
-Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
+Choose **AU05** or **MX Master 4** to edit bindings, add app overrides, and tune MX Master 4 hardware & sensitivity sliders on the same tab. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
 `make install` installs `knurl`, `knurl-gui` and the internal camera helper together in `~/.local/bin` without changing your config or login settings. On Linux, `make install-tray` adds the optional tray and desktop entry (build dependency: `libayatana-appindicator3-dev` or Arch's `libayatana-appindicator`). For the daemon alone, install the built `knurl` binary wherever you keep user commands.
 
@@ -153,7 +153,7 @@ Each device has its own `keys` and optional `apps` object. App bindings override
 - Chords: `ctrl+shift+p`, `mod+r`, etc. Input modifiers are ordered `ctrl shift alt meta rightctrl rightshift rightalt rightmeta`. On Mac, Alt is Option and Meta is Command. Output-only `mod` means Command on Mac and Ctrl on Linux. `fn` is a standalone output, not a chord prefix.
 - Mouse actions: `middleclick`, `backclick`, `forwardclick`, `wheelup`, `wheeldown`, `scrollleft`, `scrollright`. Wheel movements are taps, not held keys.
 - Light actions: `light:all:toggle`, `light:left:on`, `light:right:brightness:60` or `light:all:temperature:4500`. Use the aliases in your `lights` section. Bind them to buttons, not fast wheel ticks. Requests run separately so a missing light cannot delay key releases. Another light request from the same process is ignored while one is in flight.
-- Other actions: `none` suppresses an input. `mic` selects the AU05 as the system default input. `exec:program` runs a trusted executable by path or PATH name. No shell, arguments or tilde expansion. Use a quick script: the event loop waits for it with a two-second timeout. **Only load configs you trust.**
+- Other actions: `none` suppresses an input. `mic` selects the AU05 as the system default input. `missioncontrol` opens Mission Control on macOS. `exec:program` runs a trusted executable by path or PATH name. No shell, arguments or tilde expansion. Use a quick script: the event loop waits for it with a two-second timeout. **Only load configs you trust.**
 
 ### AU05 Vibe Key
 
@@ -193,9 +193,13 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 | --- | --- |
 | `dpi` | 200 to 8000, increments of 50 |
 | `smartshift` | 1 to 50 (50 keeps ratchet engaged) |
+| `scroll_force` | 1 to 100 (ratchet notch torque) |
 | `wheel_mode` | `"free"` or `"ratchet"` |
+| `smooth_scroll` | true or false (diverts hi-res wheel to smooth pixel scroll) |
+| `scroll_speed`, `thumb_speed` | 1 to 100 (smooth vertical / horizontal thumb-wheel speed) |
 | `hi_res`, `invert_wheel`, `invert_thumb` | true or false |
 | `haptics` | 0 disables, 1 to 100 sets intensity |
+| `thumb_force` | 1 to 100 (Actions Ring press-force threshold) |
 
 **First live test:** Quit Options+ and stop Knurl if running. Switch the mouse to this computer. Start with `knurl probe` for the reported control count, DPI and battery. Then `knurl monitor mx4` temporarily diverts programmable controls and both wheels without sending output. Press buttons and turn the wheels. Exit with Ctrl+C, then test `knurl run` in a scratch document. Knurl releases temporary diversions on clean exit. If interrupted by a crash, power-cycle the mouse. Verify your workflow before uninstalling Options+.
 

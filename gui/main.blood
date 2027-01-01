@@ -5,7 +5,6 @@ priv struct Editor {
     original: Option<str> = .None
     cfg: Config = Config {}
     device: u64 = 0
-    hardware: bool = false
     lighting: bool = false
     cameras: bool = false
     scanned: bool = false
@@ -29,7 +28,7 @@ priv struct Editor {
 }
 
 priv enum Msg {
-    Select { device: u64, hardware: bool = false }
+    Select { device: u64 }
     Open { index: u64 }
     ShowLights
     ShowCameras
@@ -153,9 +152,8 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     let d = s.device
     let p = s.cfg.devices[d].selected
     match move msg {
-        .Select { device, hardware } => {
+        .Select { device } => {
             s.device = device
-            s.hardware = hardware
             s.lighting = false
             s.cameras = false
             sync_inspector(mut s)

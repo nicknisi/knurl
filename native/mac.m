@@ -99,6 +99,7 @@ bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
         detect_au = discover && !keypad;
         detect_mx = discover && !mx4;
         if (!monitor && (keypad || mx4) && !CGPreflightPostEventAccess()) {
+            CGRequestPostEventAccess();
             fprintf(stderr, "knurl: shortcut output needs Accessibility for the launching app in Privacy & Security\n");
             return false;
         }
@@ -168,9 +169,9 @@ bool kn_send(int32_t event) {
         e = CGEventCreateMouseEvent(NULL, event > 0 ? kCGEventOtherMouseDown : kCGEventOtherMouseUp,
                                     point, (CGMouseButton)(key - 258));
     } else if (key == 258 || key == 259) {
-        e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, 0, key == 258 ? 1 : -1);
+        e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 2, 0, key == 258 ? 24 : -24, 0);
     } else if (key == WHEEL_UP || key == WHEEL_DOWN) {
-        e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, key == WHEEL_UP ? 1 : -1);
+        e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitLine, 1, key == WHEEL_UP ? 1 : -1, 0, 0);
     } else {
         if (key >= 256 || (!codes[key] && key != 4)) return false;
         e = CGEventCreateKeyboardEvent(NULL, codes[key], event > 0);
@@ -179,11 +180,30 @@ bool kn_send(int32_t event) {
     if (!e) return false;
     CGEventFlags flags = 0;
     for (int i = 0; i < 9; i++) if (held[i]) flags |= masks[i];
-    if (key == 232) CGEventSetType(e, kCGEventFlagsChanged);
-    CGEventSetFlags(e, flags);
+    if (key >= 79 && key <= 82) flags |= kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn;
+    if (key >= 224 && key <= 232) CGEventSetType(e, kCGEventFlagsChanged);
+    if (key < 256 || key >= 260) CGEventSetFlags(e, flags);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
     return true;
+}
+
+bool kn_scroll(int32_t dx, int32_t dy) {
+    if (!dx && !dy) return true;
+    CGEventRef e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 2, dy, dx, 0);
+    if (!e) return false;
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+    return true;
+}
+
+bool kn_mission_control(void) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
+        NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:cfg completionHandler:nil];
+        return true;
+    }
 }
 
 uint64_t kn_front(uint8_t *buf, size_t size) {

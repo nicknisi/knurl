@@ -7,9 +7,14 @@ priv struct Config {
     apps: Map<str, Map<str, str>> = Map.new()
     dpi: Option<u64> = .None
     smartshift: Option<u64> = .None
+    scroll_force: Option<u64> = .None
     haptics: Option<u64> = .None
+    thumb_force: Option<u64> = .None
     wheel_mode: Option<str> = .None
     hi_res: Option<bool> = .None
+    smooth_scroll: Option<bool> = .None
+    scroll_speed: Option<u64> = .None
+    thumb_speed: Option<u64> = .None
     invert_wheel: Option<bool> = .None
     invert_thumb: Option<bool> = .None
 }
@@ -94,7 +99,7 @@ priv fn validate(table: Vec<str>, bindings: Map<str, str>, mouse: bool, lights: 
         let valid = if mouse { MX_KEYS.contains(source) } else { !chord(table, source, false).is_empty() }
         if !valid { return "invalid input: '$source'" }
         let action = bindings.lookup(source) ?? ""
-        if action == "mic" || action == "none" { continue }
+        if action == "mic" || action == "none" || action == "missioncontrol" { continue }
         if action.starts_with("light:") {
             let parts = action[6..].clone().split(":")
             if !light_action(parts) || parts[1] == "status" { return "invalid light action: $action" }
@@ -109,7 +114,9 @@ priv fn validate(table: Vec<str>, bindings: Map<str, str>, mouse: bool, lights: 
 
 priv fn problem(table: Vec<str>, config: Config, mouse: bool = false, lights: Map<str, Light> = Map.new()) -> str {
     if !mouse && (config.dpi.is_some() || config.haptics.is_some() || config.smartshift.is_some()
+        || config.scroll_force.is_some() || config.thumb_force.is_some()
         || config.wheel_mode.is_some() || config.hi_res.is_some()
+        || config.smooth_scroll.is_some() || config.scroll_speed.is_some() || config.thumb_speed.is_some()
         || config.invert_wheel.is_some() || config.invert_thumb.is_some()) {
         return "mouse setting under au05"
     }
@@ -119,8 +126,20 @@ priv fn problem(table: Vec<str>, config: Config, mouse: bool = false, lights: Ma
     if config.smartshift is .Some(n) {
         if n < 1 || n > 50 { return "smartshift: use 1..50" }
     }
+    if config.scroll_force is .Some(n) {
+        if n < 1 || n > 100 { return "scroll_force: use 1..100" }
+    }
     if config.haptics is .Some(n) {
         if n > 100 { return "haptics: use 0..100" }
+    }
+    if config.thumb_force is .Some(n) {
+        if n < 1 || n > 100 { return "thumb_force: use 1..100" }
+    }
+    if config.scroll_speed is .Some(n) {
+        if n < 1 || n > 100 { return "scroll_speed: use 1..100" }
+    }
+    if config.thumb_speed is .Some(n) {
+        if n < 1 || n > 100 { return "thumb_speed: use 1..100" }
     }
     if config.wheel_mode is .Some(mode) {
         if mode != "ratchet" && mode != "free" { return "wheel_mode: use ratchet or free" }

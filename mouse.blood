@@ -21,6 +21,12 @@ priv struct Mouse {
     dy: i64 = 0
     scale: i64 = 1
     remainder: i64 = 0
+    smooth_v: bool = false
+    v_speed: i64 = 50
+    v_carry: i64 = 0
+    smooth_h: bool = false
+    h_speed: i64 = 50
+    h_carry: i64 = 0
     restore: Vec<Restore> = []
 }
 
@@ -46,9 +52,53 @@ priv fn mouse_fallback(i: u64) -> str {
     }
 }
 
+priv fn unsigned_pair(bytes: Vec<u8>, start: u64) -> u64 {
+    bytes[start].to_u64() * 256 + bytes[start + 1].to_u64()
+}
+
 priv fn signed_pair(bytes: Vec<u8>, start: u64) -> i64 {
     let n = bytes[start].to_i64() * 256 + bytes[start + 1].to_i64()
     if n < 32768 { n } else { n - 65536 }
+}
+
+priv fn wants_smooth_thumb(c: Config) -> bool {
+    if has_override(c, "thumbleft") || has_override(c, "thumbright") { return false }
+    let l = c.keys.lookup("thumbleft") ?? ""
+    let r = c.keys.lookup("thumbright") ?? ""
+    let scroll_pair = l == "scrollleft" && r == "scrollright"
+    let unbound = l == "" && r == ""
+    scroll_pair || (unbound && c.thumb_speed.is_some())
+}
+
+priv fn wants_smooth_wheel(c: Config) -> bool {
+    if has_override(c, "wheelup") || has_override(c, "wheeldown") { return false }
+    let u = c.keys.lookup("wheelup") ?? ""
+    let d = c.keys.lookup("wheeldown") ?? ""
+    let unbound = u == "" && d == ""
+    let scroll_pair = u == "wheelup" && d == "wheeldown"
+    (unbound || scroll_pair) && ((c.smooth_scroll ?? false) || c.scroll_speed.is_some())
+}
+
+// Smooth pixel scrolling path for diverted hi-res main wheel (0x2121) and thumb wheel (0x2150).
+priv fn mouse_scroll(mut m: Mouse, p: Vec<u8>) -> (i32, i32) {
+    if p.len() != 20 || p[0] != 0x11 || (p[1] != 0 && p[1] != 255) || p[2] == 0 || p[3] != 0 { return (0, 0) }
+    if p[2] == m.wheel && m.smooth_v {
+        let delta = signed_pair(p, 5)
+        if delta == 0 { return (0, 0) }
+        let num = delta * m.v_speed + m.v_carry
+        let dy = num / 25
+        m.v_carry = num % 25
+        return (0, dy.to_i32())
+    }
+    if p[2] == m.thumb && m.smooth_h {
+        let delta = signed_pair(p, 4)
+        if delta == 0 { return (0, 0) }
+        let num = delta * m.h_speed + m.h_carry
+        let dx = num / 10
+        m.h_carry = num % 10
+        return (dx.to_i32(), 0)
+    }
+    (0, 0)
 }
 
 priv fn direction(dx: i64, dy: i64) -> i32 {
@@ -96,13 +146,13 @@ priv fn mouse_events(mut m: Mouse, p: Vec<u8>) -> Vec<i32> {
         }
     }
     if p[3] != 0 { return [] }
-    if p[2] == m.wheel {
+    if p[2] == m.wheel && !m.smooth_v {
         m.remainder += signed_pair(p, 5)
         let ticks = m.remainder / m.scale
         m.remainder %= m.scale
         return Vec.filled<i32>(std.num.min(ticks.abs().to_u64(), 64), if ticks > 0 { 306 } else { 307 })
     }
-    if p[2] == m.thumb {
+    if p[2] == m.thumb && !m.smooth_h {
         let delta = signed_pair(p, 4)
         if delta != 0 { return [if delta < 0 { 308 } else { 309 }] }
     }
@@ -136,25 +186,40 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
     if c.dpi is .Some(dpi) {
         request(feature(0x2201)?, 3, [0, (dpi / 256).to_u8(), (dpi % 256).to_u8()])?
     }
-    if c.wheel_mode.is_some() || c.smartshift.is_some() {
+    if c.wheel_mode.is_some() || c.smartshift.is_some() || c.scroll_force.is_some() {
         let mode: u8 = match c.wheel_mode ?? "" { "free" => 1, "ratchet" => 2, _ => 0 }
         let speed = c.smartshift ?? 0
-        request(feature(0x2111)?, 2, [mode, if speed == 50 { 255 } else { speed.to_u8() }, 0])?
+        let force = (c.scroll_force ?? 0).to_u8()
+        request(feature(0x2111)?, 2, [mode, if speed == 50 { 255 } else { speed.to_u8() }, force])?
     }
     if c.haptics is .Some(level) {
         let idx = feature(0x19b0)?
         let old = request(idx, 1, [])?
         request(idx, 2, [setting(old[0], 1, .Some(level > 0)), if level == 0 { old[1] } else { level.to_u8() }])?
     }
-    let vertical = (m.mask & 0xc0) != 0
+    if c.thumb_force is .Some(pct) {
+        let idx = feature(0x19c0)?
+        let info = request(idx, 1, [0])?
+        let max_f = unsigned_pair(info, 4)
+        let min_f = unsigned_pair(info, 6)
+        if max_f > min_f {
+            let target = min_f + (max_f - min_f) * pct / 100
+            request(idx, 3, [0, (target / 256).to_u8(), (target % 256).to_u8()])?
+        }
+    }
+    let smooth_v = !monitor && wants_smooth_wheel(c)
+    let vertical = (m.mask & 0xc0) != 0 || smooth_v
     if vertical || c.invert_wheel.is_some() || c.hi_res.is_some() {
         let idx = feature(0x2121)?
         let old = request(idx, 1, [])?
-        let mode = setting(setting(old[0], 4, c.invert_wheel), 2, c.hi_res)
+        let want_hires: Option<bool> = if smooth_v { .Some(true) } else { c.hi_res }
+        let mode = setting(setting(old[0], 4, c.invert_wheel), 2, want_hires)
         if vertical {
             if (old[0] & 1) != 0 { fail Refused { feature: 0x2121 } }
             m.wheel = idx
-            if (mode & 2) != 0 {
+            m.smooth_v = smooth_v
+            m.v_speed = (c.scroll_speed ?? 50).to_i64()
+            if !smooth_v && (mode & 2) != 0 {
                 let caps = request(idx, 0, [])?
                 m.scale = std.num.max(1, caps[0].to_i64())
             }
@@ -162,7 +227,8 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
         }
         request(idx, 2, [if vertical { mode | 1 } else { mode }])?
     }
-    let horizontal = (m.mask & 0x300) != 0
+    let smooth_h = !monitor && wants_smooth_thumb(c)
+    let horizontal = (m.mask & 0x300) != 0 || smooth_h
     if horizontal || c.invert_thumb.is_some() {
         let idx = feature(0x2150)?
         let old = request(idx, 1, [])?
@@ -170,6 +236,8 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
         if horizontal {
             if old[0] != 0 { fail Refused { feature: 0x2150 } }
             m.thumb = idx
+            m.smooth_h = smooth_h
+            m.h_speed = (c.thumb_speed ?? 50).to_i64()
             m.restore.push(Restore { feature: idx, function: 2, data: [0, invert] })
         }
         request(idx, 2, [if horizontal { 1 } else { old[0] }, invert])?

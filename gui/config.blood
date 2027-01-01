@@ -1,7 +1,10 @@
 namespace knurlgui
 
 priv const DEVICES: Vec<str> = ["au05", "mx4"]
-priv const SETTINGS: Vec<str> = ["dpi", "smartshift", "haptics", "wheel_mode", "invert_wheel", "invert_thumb", "hi_res"]
+priv const SETTINGS: Vec<str> = [
+    "dpi", "smartshift", "haptics", "wheel_mode", "invert_wheel", "invert_thumb", "hi_res",
+    "scroll_force", "thumb_force", "smooth_scroll", "scroll_speed", "thumb_speed",
+]
 priv const MX_INPUTS: str = "middle back forward gesture shift actions wheelup wheeldown thumbleft thumbright gestureup gesturedown gestureleft gestureright"
 
 priv struct Binding { input: str = "", action: str = "" }
@@ -16,7 +19,7 @@ priv struct Config {
     lights: Map<str, Light> = Map.new()
     camera: CameraConfig = CameraConfig {}
     devices: Vec<Device> = [Device {}, Device {}]
-    settings: Vec<str> = Vec.filled(7, "")
+    settings: Vec<str> = Vec.filled(12, "")
 }
 priv struct Invalid { why: str }
 

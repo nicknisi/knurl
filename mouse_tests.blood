@@ -72,3 +72,29 @@ test "MX holds share output counts with the AU05; scroll clicks release immediat
     assert press(mut state, 303, [258]) == [258]
     assert release(mut state, 303).is_empty()
 }
+
+test "smooth hi-res scroll accumulates fractional carry and validates new MX4 settings" {
+    let m = Mouse { wheel: 18, thumb: 19, smooth_v: true, v_speed: 50, smooth_h: true, h_speed: 50 }
+    // Vertical delta +3 at speed 50 => 150 / 25 = 6 px, and mouse_events stays silent when smooth_v is on.
+    assert mouse_scroll(mut m, event_frame(18, 0, [0, 0, 3])) == (0, 6)
+    assert mouse_events(mut m, event_frame(18, 0, [0, 0, 3])).is_empty()
+    // Slow vertical speed preserves carry across small ticks instead of dropping them.
+    let slow = Mouse { wheel: 18, smooth_v: true, v_speed: 10 }
+    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 2])) == (0, 0)
+    assert mouse_scroll(mut slow, event_frame(18, 0, [0, 0, 1])) == (0, 1)
+    assert mouse_events(mut slow, event_frame(18, 0, [0, 0, 1])).is_empty()
+    // Horizontal thumb delta -4 (0xfffc) at speed 50 => -200 / 10 = -20 px.
+    assert mouse_scroll(mut m, event_frame(19, 0, [255, 252])) == (-20, 0)
+    assert mouse_events(mut m, event_frame(19, 0, [255, 252])).is_empty()
+
+    // Validate new MX4 hardware settings + missioncontrol action.
+    let good = std.json.decode<Config>(r#"{"keys":{"actions":"missioncontrol"},"scroll_force":75,"thumb_force":60,"smooth_scroll":true,"scroll_speed":48,"thumb_speed":55}"#)?
+    assert problem(names(), good, true) == ""
+    assert wants_smooth_wheel(good) && wants_smooth_thumb(good)
+    for bad in [r#"{"scroll_force":0}"#, r#"{"scroll_force":101}"#, r#"{"thumb_force":0}"#,
+                r#"{"scroll_speed":0}"#, r#"{"thumb_speed":101}"#] {
+        let cfg = std.json.decode<Config>(bad)?
+        assert problem(names(), cfg, true) != ""
+    }
+    assert problem(names(), Config { scroll_force: .Some(50) }) != ""
+}
