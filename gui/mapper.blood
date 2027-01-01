@@ -51,7 +51,7 @@ priv fn rename_binding(mut p: Profile, old_input: str, new_input: str) {
 
 priv fn action_category(action: str) -> u8 {
     if action == "" { return 5u8 }
-    if action == "fn" || action == "mic" || action == "none" { return 3u8 }
+    if action == "fn" || action == "mic" || action == "none" || action == "missioncontrol" { return 3u8 }
     if action.starts_with("exec:") { return 4u8 }
     if action.starts_with("light:") { return 2u8 }
     if "middleclick backclick forwardclick scrollleft scrollright wheelup wheeldown".split(" ").contains(action) {
@@ -129,6 +129,7 @@ priv fn format_action(action: str) -> str {
     if action == "none" { return "Disabled" }
     if action == "fn" { return "Fn key" }
     if action == "mic" { return "AU05 Mic" }
+    if action == "missioncontrol" { return "Mission Control" }
     if action == "middleclick" { return "Middle click" }
     if action == "backclick" { return "Back click" }
     if action == "forwardclick" { return "Forward click" }
@@ -811,7 +812,7 @@ priv fn shortcut_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Ms
         preset_row(mut v, "p1", input, direct, Preset { label: "Back  ⌘[", action: "mod+leftbracket" }, Preset { label: "Forward  ⌘]", action: "mod+rightbracket" })
         preset_row(mut v, "p2", input, direct, Preset { label: "Spotlight  ⌘Space", action: "mod+space" }, Preset { label: "Apps  ⌘Tab", action: "mod+tab" })
         preset_row(mut v, "p3", input, direct, Preset { label: "Prev Space  ⌃←", action: "ctrl+left" }, Preset { label: "Next Space  ⌃→", action: "ctrl+right" })
-        preset_row(mut v, "p4", input, direct, Preset { label: "Mission Ctrl  ⌃↑", action: "ctrl+up" }, Preset { label: "App Exposé  ⌃↓", action: "ctrl+down" })
+        preset_row(mut v, "p4", input, direct, Preset { label: "Mission Control", action: "missioncontrol" }, Preset { label: "App Exposé  ⌃↓", action: "ctrl+down" })
         preset_row(mut v, "p5", input, direct, Preset { label: "Copy  ⌘C", action: "mod+c" }, Preset { label: "Paste  ⌘V", action: "mod+v" })
         preset_row(mut v, "p6", input, direct, Preset { label: "New Tab  ⌘T", action: "mod+t" }, Preset { label: "Close  ⌘W", action: "mod+w" })
     } else {
@@ -885,6 +886,10 @@ priv fn light_inspector(s: Editor, input: str, mut v: ui.View<Msg>) {
 }
 
 priv fn special_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
+    if std.os.macos() {
+        v.button_box("mc", "Mission Control", .Fill, fixed(32.0), v.style(chip_style(direct == "missioncontrol", false)),
+            .SetControlAction { input: input.clone(), action: "missioncontrol" })
+    }
     v.button_box("fn", "Fn key (Hold-to-Talk)", .Fill, fixed(32.0), v.style(chip_style(direct == "fn", false)),
         .SetControlAction { input: input.clone(), action: "fn" })
     v.button_box("mic", "Select AU05 microphone", .Fill, fixed(32.0), v.style(chip_style(direct == "mic", false)),

@@ -78,6 +78,12 @@ static bool create_device(int *out, bool pointer) {
         if (ioctl(fd, UI_SET_KEYBIT, BTN_LEFT) < 0 || ioctl(fd, UI_SET_EVBIT, EV_REL) < 0 ||
             ioctl(fd, UI_SET_RELBIT, REL_X) < 0 || ioctl(fd, UI_SET_RELBIT, REL_Y) < 0 ||
             ioctl(fd, UI_SET_RELBIT, REL_WHEEL) < 0 || ioctl(fd, UI_SET_RELBIT, REL_HWHEEL) < 0 ||
+#ifdef REL_WHEEL_HI_RES
+            ioctl(fd, UI_SET_RELBIT, REL_WHEEL_HI_RES) < 0 ||
+#endif
+#ifdef REL_HWHEEL_HI_RES
+            ioctl(fd, UI_SET_RELBIT, REL_HWHEEL_HI_RES) < 0 ||
+#endif
             ioctl(fd, UI_SET_KEYBIT, BTN_MIDDLE) < 0 || ioctl(fd, UI_SET_KEYBIT, BTN_SIDE) < 0 ||
             ioctl(fd, UI_SET_KEYBIT, BTN_EXTRA) < 0) return false;
     } else {
@@ -307,3 +313,23 @@ bool kn_send(int32_t event) {
     struct input_event events[] = { e, { .type = EV_SYN, .code = SYN_REPORT } };
     return write(fd, events, sizeof(events)) == sizeof(events);
 }
+
+bool kn_scroll(int32_t dx, int32_t dy) {
+    if (mouse < 0 || (!dx && !dy)) return true;
+    struct input_event events[3];
+    size_t n = 0;
+#ifdef REL_WHEEL_HI_RES
+    if (dy) events[n++] = (struct input_event){ .type = EV_REL, .code = REL_WHEEL_HI_RES, .value = dy * 4 };
+#else
+    if (dy) events[n++] = (struct input_event){ .type = EV_REL, .code = REL_WHEEL, .value = dy > 0 ? 1 : -1 };
+#endif
+#ifdef REL_HWHEEL_HI_RES
+    if (dx) events[n++] = (struct input_event){ .type = EV_REL, .code = REL_HWHEEL_HI_RES, .value = -dx * 4 };
+#else
+    if (dx) events[n++] = (struct input_event){ .type = EV_REL, .code = REL_HWHEEL, .value = dx > 0 ? -1 : 1 };
+#endif
+    events[n++] = (struct input_event){ .type = EV_SYN, .code = SYN_REPORT };
+    return write(mouse, events, n * sizeof(events[0])) == (ssize_t)(n * sizeof(events[0]));
+}
+
+bool kn_mission_control(void) { return false; }

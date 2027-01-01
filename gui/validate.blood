@@ -27,18 +27,19 @@ priv fn chord(spec: str, output: bool) -> bool {
 
 priv fn action_ok(value: str) -> bool {
     if value.starts_with("exec:") { return value.len() > 5 && !value.contains("\0") }
-    "fn mic none middleclick backclick forwardclick scrollleft scrollright".split(" ").contains(value) || chord(value, true)
+    "fn mic none missioncontrol middleclick backclick forwardclick scrollleft scrollright".split(" ").contains(value) || chord(value, true)
 }
 
 priv fn setting_ok(i: u64, value: str) -> bool {
     if value == "" { return true }
     if i == 3 { return value == "ratchet" || value == "free" }
-    if i > 3 { return value == "true" || value == "false" }
+    if i == 4 || i == 5 || i == 6 || i == 9 { return value == "true" || value == "false" }
     let n = std.num.parse_u64(value) ?? std.u64.MAX
     if "$n" != value { return false }
     if i == 0 { return n >= 200 && n <= 8000 && n % 50 == 0 }
     if i == 1 { return n >= 1 && n <= 50 }
-    n <= 100
+    if i == 2 { return n <= 100 }
+    n >= 1 && n <= 100
 }
 
 priv fn problem(cfg: Config) -> str {

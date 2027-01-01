@@ -5,8 +5,8 @@
 @property NSStatusItem *item;
 @property NSMenuItem *au, *mx, *camera, *lights, *login, *manager;
 @property NSString *bin, *config;
-@property NSTask *session, *editor;
-@property NSMutableData *pending;
+@property NSTask *session, *editor, *extTask;
+@property NSMutableData *pending, *errPending;
 @end
 
 @implementation KnurlMenu
@@ -77,14 +77,24 @@
     NSTask *task = [self task:@"knurl" args:@[@"session", self.config]];
     self.session = task;
     self.pending = [NSMutableData data];
+    self.errPending = [NSMutableData data];
     NSPipe *pipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
     task.standardOutput = pipe;
+    task.standardError = errPipe;
     __weak NSTask *source = task;
     pipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *reader) {
         NSData *bytes = reader.availableData;
         if (!bytes.length) { reader.readabilityHandler = nil; return; }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (source && source == self.session) [self receive:bytes];
+        });
+    };
+    errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *reader) {
+        NSData *bytes = reader.availableData;
+        if (!bytes.length) { reader.readabilityHandler = nil; return; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (source && source == self.session && self.errPending.length < 4096) [self.errPending appendData:bytes];
         });
     };
     task.terminationHandler = ^(NSTask *finished) {
@@ -95,14 +105,20 @@
             self.au.title = @"Manager stopped";
             self.camera.title = @"Camera: off";
             self.mx.title = @"Inputs: inactive";
-            if (finished.terminationStatus != 0 && finished.terminationReason == NSTaskTerminationReasonExit)
-                [self alert:@"Knurl couldn't start" message:@"Check your configuration, Input Monitoring and Accessibility permissions. Quit any other running Knurl manager first."];
+            if (finished.terminationStatus != 0 && finished.terminationReason == NSTaskTerminationReasonExit) {
+                NSString *detail = [[NSString alloc] initWithData:self.errPending encoding:NSUTF8StringEncoding];
+                detail = [detail stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                NSString *msg = detail.length ? detail :
+                    @"Check your configuration, Input Monitoring and Accessibility permissions. Quit any other running Knurl manager first.";
+                [self alert:@"Knurl couldn't start" message:msg];
+            }
         });
     };
     NSError *error = nil;
     if ([task launchAndReturnError:&error]) self.manager.title = @"Stop Manager";
     else {
         pipe.fileHandleForReading.readabilityHandler = nil;
+        errPipe.fileHandleForReading.readabilityHandler = nil;
         self.session = nil;
         [self alert:@"Manager unavailable" message:error.localizedDescription];
     }
@@ -153,11 +169,29 @@
 
 - (void)extension:(NSMenuItem *)item {
     item.enabled = NO;
-    [self command:@[@"camera", item.tag == 1 ? @"uninstall" : @"install"] done:^(BOOL ok, NSString *text) {
-        item.enabled = YES;
-        [self alert:ok ? @"Knurl Camera" : @"Camera setup failed"
-            message:ok ? [text stringByAppendingString:@"Open Camera Sources and save to apply your selection."] : text];
-    }];
+    NSTask *task = [self task:@"knurl" args:@[@"camera", item.tag == 1 ? @"uninstall" : @"install"]];
+    self.extTask = task;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = pipe;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        BOOL ok = [task launchAndReturnError:&error];
+        NSString *text = error.localizedDescription;
+        if (ok) {
+            NSData *data = pipe.fileHandleForReading.readDataToEndOfFile;
+            [task waitUntilExit];
+            text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            ok = task.terminationStatus == 0;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.extTask == task) self.extTask = nil;
+            item.enabled = YES;
+            if (!ok && task.terminationReason == NSTaskTerminationReasonUncaughtSignal) return;
+            [self alert:ok ? @"Knurl Camera" : @"Camera setup failed"
+                message:ok ? [(text ?: @"") stringByAppendingString:@"Open Camera Sources and save to apply your selection."] : (text ?: @"")];
+        });
+    });
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -198,6 +232,7 @@
 - (void)quit:(id)sender { [NSApp terminate:nil]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
     if (self.session.running) [self.session terminate];
+    if (self.extTask.running) [self.extTask terminate];
 }
 @end
 

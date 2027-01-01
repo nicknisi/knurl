@@ -64,7 +64,12 @@ test "reject ambiguous files and incomplete drafts" {
 
 test "validate chords and optional setting ranges" {
     assert !chord("shift+ctrl+x", false) && !chord("ctrl+", true)
-    assert action_ok("scrollright") && !action_ok("exec:")
+    assert action_ok("scrollright") && action_ok("missioncontrol") && !action_ok("exec:")
+    assert setting_ok(7, "75") && !setting_ok(7, "0") && !setting_ok(7, "101")
+    assert setting_ok(8, "60") && !setting_ok(8, "0")
+    assert setting_ok(9, "true") && !setting_ok(9, "yes")
+    assert setting_ok(10, "50") && setting_ok(11, "50") && !setting_ok(11, "0")
+    assert format_action("missioncontrol") == "Mission Control" && action_category("missioncontrol") == 3u8
     assert setting_ok(0, "") && setting_ok(0, "8000") && !setting_ok(0, "225")
     assert !setting_ok(1, "0") && !setting_ok(1, "51") && setting_ok(2, "0")
     assert !setting_ok(2, "101") && !setting_ok(3, "auto") && !setting_ok(4, "null")
