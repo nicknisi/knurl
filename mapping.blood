@@ -20,6 +20,7 @@ priv struct Devices {
     au05: Option<Config>
     mx4: Option<Config>
     lights: Map<str, Light> = Map.new()
+    camera: Option<CameraConfig> = .None
 }
 
 // USB keyboard usage IDs. The two synthetic wheel codes are momentary.

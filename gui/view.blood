@@ -113,7 +113,7 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
         let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
         v.key(.Char { ch: 's' }, mods, .Save)
         v.key(.Enter, mods, .Validate)
-        if !s.lighting && !s.hardware { v.key(.Char { ch: 'n' }, mods, .AddRow) }
+        if !s.lighting && !s.hardware && !s.cameras { v.key(.Char { ch: 'n' }, mods, .AddRow) }
     }
     let bg = v.style(ui.Style { bg: ink(0x121720) })
     v.col("knurl", ui.Box { h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
@@ -121,17 +121,19 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
         v.row("header", line()) { mut v =>
             v.text_box("title", "Knurl", .Fill, .Hug, v.style(type_style(23.0, 0xf3f6fa, ui.FACE_BOLD)))
             if !s.locked {
-                button(mut v, "au", "AU05", !s.lighting && s.device == 0, .Select { device: 0 })
-                button(mut v, "mx", "MX Master 4", !s.lighting && s.device == 1 && !s.hardware, .Select { device: 1 })
-                button(mut v, "hardware", "MX settings", !s.lighting && s.hardware, .Select { device: 1, hardware: true })
+                let inputs = !s.lighting && !s.cameras
+                button(mut v, "au", "AU05", inputs && s.device == 0, .Select { device: 0 })
+                button(mut v, "mx", "MX Master 4", inputs && s.device == 1 && !s.hardware, .Select { device: 1 })
+                button(mut v, "hardware", "MX settings", inputs && s.hardware, .Select { device: 1, hardware: true })
                 button(mut v, "lights", "Lights", s.lighting, .ShowLights)
+                button(mut v, "camera", "Camera", s.cameras, .ShowCameras)
             }
         }
         if s.locked {
             v.label_styled("Read only", v.style(title()))
             v.text("why", s.status, v.style(muted()))
         } else {
-            if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
+            if s.cameras { camera_view(s, mut v) } else if s.lighting { lights_view(s, mut v) } else if s.hardware { hardware(s, mut v) } else { mappings_view(s, s.cfg.devices[s.device], mut v) }
             v.row("footer", line()) { mut v =>
                 let color: u32 = if s.error { 0xffac97 } else { 0x87e3cb }
                 let status = if s.dirty { "Unsaved   ${s.status}" } else { s.status.clone() }
@@ -157,9 +159,11 @@ pub fn main() -> u8 {
                 return
             }
             let refresh = msg is .ShowLights
+            let cameras = msg is .ShowCameras
             let app = msg is .AddApp
             let row = msg is .AddRow
             update(mut state, move msg)
+            if cameras { request_lights(mut state, "camera-list", mut cmds) }
             if refresh && !state.cfg.lights.is_empty() && !state.dirty {
                 request_lights(mut state, "all:status", mut cmds)
             }

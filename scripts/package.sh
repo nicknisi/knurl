@@ -12,11 +12,14 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p dist "$tmp/stage" "$tmp/test"
 install -m 755 knurl "$tmp/stage/knurl"
 install -m 755 gui/knurlgui "$tmp/stage/knurl-gui"
+install -m 755 knurl-camera "$tmp/stage/knurl-camera"
 cp example.json README.md "$tmp/stage/"
+mkdir "$tmp/stage/camera"
+cp camera/README.md "$tmp/stage/camera/"
 case "$(uname -s)/$(uname -m)" in
     Darwin/arm64)
         target=darwin-arm64
-        for binary in "$tmp/stage/knurl" "$tmp/stage/knurl-gui"; do
+        for binary in "$tmp/stage/knurl" "$tmp/stage/knurl-gui" "$tmp/stage/knurl-camera"; do
             codesign --force --sign - "$binary"
             codesign --verify --strict "$binary"
         done
@@ -38,6 +41,7 @@ tar xzf "$archive" -C "$tmp/test"
 cd "$tmp/test"
 test "$(./knurl --version)" = "knurl $version"
 ./knurl check example.json
+./knurl camera list | jq -e 'type == "array"' >/dev/null
 if [ "$(uname)" = Linux ]; then
     ldd "$PWD/knurl-gui" | grep -F "libwgpu_native.so => $PWD/lib/"
     export XDG_RUNTIME_DIR="$tmp/runtime"

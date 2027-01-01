@@ -11,6 +11,8 @@ make gui
 
 - **Lights** uses the companion `knurl` executable next to the installed editor (or in the project root when developing). **Find lights** adds discovered Elgato panels to your draft. Save first, then **Refresh** to read their current state. Select one or all and use the power and level controls. These commands act immediately, independent of Save. See [Key Lights](../README.md#elgato-key-lights) for network requirements.
 
+- **Camera** lists physical sources without opening a capture session. **Add**, **Move up**, and **Remove** edit the saved priority order. Refreshing the list doesn't remove offline cameras. Save to apply changes to a running worker. See [Knurl Camera](../camera/README.md) for activation and startup.
+
 - Choose AU05 or MX Master 4 for mappings. App overrides inherit unmapped inputs from Defaults. Enter the app ID, not a display label.
 - MX settings apply across apps. Blank numbers and **Keep** omit the setting; **Off** explicitly writes `false`.
 - Tab / Shift-Tab move focus. Enter or Space activates buttons. Cmd-N adds a row, Cmd-Enter validates, Cmd-S saves (Ctrl outside macOS).

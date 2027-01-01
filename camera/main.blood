@@ -1,0 +1,127 @@
+namespace knurlcam
+
+// Only the worker links video frameworks. Native code owns the frame buffers;
+// Blood handles approval, priority, fallback and reconnect across both systems.
+priv extern service Video {
+    fn inventory(mut data: [u8]) -> i32 = "kn_cam_inventory"
+    fn start(mode: [u8]) -> i32 = "kn_cam_start"
+    fn tick() -> i32 = "kn_cam_tick"
+    fn open(id: [u8]) -> bool = "kn_cam_open"
+    fn stop() = "kn_cam_stop"
+    fn close() = "kn_cam_close"
+}
+
+@derive(std.Json)
+priv struct Profile { camera: CameraConfig = CameraConfig {} }
+
+priv fn inventory() -> Option<Vec<Camera>> needs { Video } {
+    let data = Vec.filled<u8>(16384, 0)
+    let size = Video.inventory(mut data)
+    if size < 0 || size.to_u64() > data.len() { return .None }
+    let raw = std.text.from_utf8_slice(data.view_of()[0..size.to_u64()]) ?? ""
+    let items = Vec.new<Camera>()
+    for line in raw.lines() {
+        let fields = line.split("\t")
+        if fields.len() != 2 { continue }
+        let item = Camera { id: fields[0].clone(), name: fields[1].clone() }
+        if camera_problem(CameraConfig { sources: [item.clone()] }) == "" { items.push(item) }
+    }
+    .Some(items)
+}
+
+priv fn candidates(priority: Vec<Camera>, live: Vec<Camera>) -> Vec<Camera> {
+    let result = Vec.new<Camera>()
+    for wanted in priority {
+        let count: u64 = 0
+        for item in live { if wanted.id == item.id { count += 1 } }
+        if count == 1 { result.push(wanted.clone()) }
+    }
+    result
+}
+
+priv fn load(path: str) -> Vec<Camera> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let decoded: Option<Profile> = try std.json.decode<Profile>(raw)
+    let .Some(cfg) = decoded else { return [] }
+    if camera_problem(cfg.camera) != "" { return [] }
+    cfg.camera.sources.clone()
+}
+
+priv fn bridge(path: str) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
+    let current = ""
+    let retry = Map.new<str, u64>()
+    let refresh: u64 = 0
+    loop {
+        // tick services video and events for at most 500ms. It never opens a source.
+        let demand = Video.tick()
+        if demand < 0 { return if demand == -1 { 0 } else { 1 } }
+        let now = std.perf.now_ns()
+        if demand == 0 {
+            if current != "" { Video.stop(); current = "" }
+            retry.clear()
+            refresh = 0
+            continue
+        }
+        if demand == 2 && current != "" {
+            retry.insert(current.clone(), now + 3000000000)
+            Video.stop()
+            current = ""
+            refresh = 0
+        }
+        if now < refresh { continue }
+        refresh = now + 1000000000
+        let allowed = load(path)
+        let live = if allowed.is_empty() { Vec.new<Camera>() } else { inventory() ?? [] }
+        let available = candidates(allowed, live)
+        let selected = false
+        for item in available {
+            if (retry.lookup(item.id) ?? 0) > now { continue }
+            if current == item.id { selected = true; break }
+            if current != "" { Video.stop(); current = "" }
+            if Video.open(item.id) {
+                current = item.id.clone()
+                selected = true
+                std.sys.Stdio.eprintln("Knurl Camera: using ${item.name}")
+                break
+            }
+            retry.insert(item.id.clone(), now + 5000000000)
+        }
+        if !selected && current != "" { Video.stop(); current = "" }
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let mode = args.get_cloned(0) ?? "run"
+    if mode == "list" {
+        let .Some(cameras) = inventory() else { return 1 }
+        // Never offer an ambiguous hardware ID, even under distinct labels.
+        let unique = candidates(cameras, cameras)
+        std.sys.Stdio.write_out("${std.json.encode(unique)}\n") catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    if mode != "run" && mode != "install" && mode != "uninstall" { return 1 }
+    let result = Video.start(mode)
+    if result <= 0 { return if result == 0 { 0 } else { 1 } }
+    defer Video.close()
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    let root = if xdg.starts_with("/") { xdg } else { "$home/.config" }
+    let path = args.get_cloned(1) ?? std.path.join(root, "knurl/config.json")
+    bridge(path)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Video } { run(std.os.args()) }
+}
+
+test "prefer the approved desk camera after replug, never a lookalike" {
+    let desk = Camera { id: "usb:desk", name: "UVC Camera" }
+    let away = Camera { id: "mac:builtin", name: "Laptop" }
+    let other = Camera { id: "usb:other", name: "UVC Camera" }
+    let order: Vec<Camera> = [desk.clone(), away.clone()]
+    assert candidates(order, [other.clone(), away.clone()])[0].id == away.id
+    assert candidates(order, [away.clone(), desk.clone()])[0].id == desk.id
+    assert candidates(order, [other]).is_empty()
+    assert candidates(order, [desk.clone(), desk.clone()]).is_empty()
+    assert candidates(order, []).is_empty()
+}

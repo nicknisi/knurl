@@ -7,6 +7,9 @@ priv struct Editor {
     device: u64 = 0
     hardware: bool = false
     lighting: bool = false
+    cameras: bool = false
+    scanned: bool = false
+    inventory: Vec<Camera> = []
     panel: Panel = Panel {}
     locked: bool = false
     dirty: bool = false
@@ -19,6 +22,10 @@ priv enum Msg {
     Select { device: u64, hardware: bool = false }
     Open { index: u64 }
     ShowLights
+    ShowCameras
+    AddCamera { item: Camera }
+    RaiseCamera { index: u64 }
+    DropCamera { index: u64 }
     Request { command: str }
     Poll
     Target { name: str }
@@ -69,7 +76,7 @@ priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoErro
         let why = problem(s.cfg)
         if why != "" { fail Invalid { why } }
         for k in s.cfg.root.keys_view() {
-            if k != "lights" && !DEVICES.contains(k) { fail Invalid { why: "Unsupported device: $k" } }
+            if k != "lights" && k != "camera" && !DEVICES.contains(k) { fail Invalid { why: "Unsupported device: $k" } }
         }
         for i in 0..DEVICES.len() {
             for k in s.cfg.devices[i].fields.keys_view() {
@@ -79,8 +86,9 @@ priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoErro
             }
         }
         if !s.cfg.root.contains("au05") && s.cfg.root.contains("mx4") { s.device = 1 }
-        if !s.cfg.root.contains("au05") && !s.cfg.root.contains("mx4") && !s.cfg.lights.is_empty() {
-            s.lighting = true
+        if !s.cfg.root.contains("au05") && !s.cfg.root.contains("mx4") {
+            s.lighting = !s.cfg.lights.is_empty()
+            s.cameras = !s.lighting && s.cfg.root.contains("camera")
         }
     } else { s.status = "New configuration" }
 }
@@ -123,8 +131,19 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     let d = s.device
     let p = s.cfg.devices[d].selected
     match move msg {
-        .Select { device, hardware } => { s.device = device; s.hardware = hardware; s.lighting = false; return }
-        .ShowLights => { s.lighting = true; return }
+        .Select { device, hardware } => { s.device = device; s.hardware = hardware; s.lighting = false; s.cameras = false; return }
+        .ShowLights => { s.lighting = true; s.cameras = false; return }
+        .ShowCameras => { s.lighting = false; s.cameras = true; return }
+        .AddCamera { item } => {
+            if has_camera(s.cfg.camera.sources, item.id) || s.cfg.camera.sources.len() >= 8 { return }
+            s.cfg.camera.sources.push(move item)
+            s.cfg.root.insert("camera", "{}")
+        }
+        .RaiseCamera { index } => {
+            if index == 0 || index >= s.cfg.camera.sources.len() { return }
+            s.cfg.camera.sources.swap(index, index - 1)
+        }
+        .DropCamera { index } => { s.cfg.camera.sources.try_remove(index) }
         .Target { name } => { choose_light(mut s.panel, name); return }
         .Brightness { value } => { s.panel.brightness = move value; return }
         .Kelvin { value } => { s.panel.kelvin = move value; return }

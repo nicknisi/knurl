@@ -7,6 +7,7 @@ priv extern service Native {
     fn next(mut packet: [u8], probe: bool, asking: bool) -> i32 = "kn_next"
     fn watch(path: [u8]) = "kn_watch"
     fn job(program: [u8], config: [u8], action: [u8]) -> bool = "kn_job"
+    fn camera(program: [u8], mode: [u8], config: [u8]) -> bool = "kn_camera_exec"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
     fn send(event: i32) -> bool = "kn_send"
     fn close() = "kn_close"
@@ -170,8 +171,12 @@ priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = 
     }
     let issue = light_problem(devices.lights)
     if issue != "" { error("$path: $issue"); return .None }
-    if !allow_empty && devices.au05.is_none() && devices.mx4.is_none() && devices.lights.is_empty() {
-        error("$path: expected au05, mx4 or lights")
+    if devices.camera is .Some(c) {
+        let why = camera_problem(c)
+        if why != "" { error("$path: $why"); return .None }
+    }
+    if !allow_empty && devices.au05.is_none() && devices.mx4.is_none() && devices.lights.is_empty() && devices.camera.is_none() {
+        error("$path: expected au05, mx4, lights or camera")
         return .None
     }
     if devices.au05 is .Some(cfg) {
@@ -285,10 +290,11 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     if mode == "help" || mode == "--help" || mode == "-h" {
-        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | lights [--help | discover | [NAME] COMMAND]")
+        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | camera [--help] | lights [--help | discover | [NAME] COMMAND]")
         return 0
     }
     if mode == "lights" { return lights_cli(args) }
+    if mode == "camera" { return camera_cli(args) }
     if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check" && mode != "monitor" && mode != "login") {
         return error("unexpected arguments; see knurl --help")
     }
@@ -328,7 +334,7 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     if !discover && profile.devices.au05.is_none() && profile.devices.mx4.is_none() {
-        std.sys.Stdio.eprintln("Lights work on demand. No background input devices configured.")
+        std.sys.Stdio.eprintln("No input devices configured. Use 'knurl lights' or 'knurl camera run' separately.")
         return 0
     }
     listen(mut profile, table, mode, path, discover)

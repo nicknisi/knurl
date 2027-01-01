@@ -35,6 +35,7 @@ No config file is required. Connect an AU05 or pair an MX Master 4 over Bluetoot
 - **AU05:** hold Voice for Fn. Enter, Ctrl+C, Ctrl+], and the two wheel directions keep their normal actions. This doesn't select a microphone or start recording.
 - **MX Master 4:** map Back and Forward to browser navigation (Command+[ and Command+] on macOS, Alt+Left and Alt+Right on Linux). No DPI, SmartShift, wheel or haptic settings are written.
 - **Key Lights:** run `knurl lights` separately when you want them. The input manager doesn't scan your network.
+- **Virtual camera (experimental):** choose your cameras in priority order in the editor. See [Knurl Camera](#knurl-camera) for the separate OS setup.
 
 Knurl adds only the approved section to `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). It preserves other sections, including lights, and follows existing dotfile symlinks. Customize in `knurl-gui` or edit the JSON. For a fixed set of devices, pass a path to `knurl run FILE`. Explicit profiles, noninteractive sessions and login startup only manage configured devices. Use `knurl check` to validate a saved profile.
 
@@ -71,7 +72,22 @@ make gui
 
 Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
-`make install` installs both executables as `~/.local/bin/knurl` and `~/.local/bin/knurl-gui` without changing your config or login settings. For the daemon alone, install the built `knurl` binary wherever you keep user commands.
+`make install` installs `knurl`, `knurl-gui` and `knurl-camera` together in `~/.local/bin` without changing your config or login settings. For the daemon alone, install the built `knurl` binary wherever you keep user commands.
+
+## Knurl Camera
+
+Select **Knurl Camera** once in your meeting app. The virtual device stays in place while its separate worker switches physical sources. If the desk camera disappears, Knurl tries the next camera you chose, or sends black frames if none are available. It switches back when the desk camera returns. No audio is routed.
+
+First follow the [macOS Camera Extension or Linux loopback setup](camera/README.md). The CLI archive alone does **not** install a system camera. Then open **Camera** in `knurl-gui`, add only the cameras you want, put the preferred one first, and save. Or use:
+
+```sh
+knurl camera list                         # names and private IDs, no video
+knurl camera use "Desk Camera" "Laptop"   # substitute names or IDs from list
+knurl camera run                          # keep running during calls
+knurl camera clear                        # remove all approvals
+```
+
+The worker reads `camera.sources` from the same JSON file. It only opens physical inputs while a client requests video. You don't need `knurl run`, and `knurl login on` doesn't start the camera. Keep `knurl-camera` beside `knurl`. Don't publish camera IDs: they can contain a USB serial number.
 
 ## Start at login
 

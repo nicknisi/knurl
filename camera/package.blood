@@ -1,0 +1,14 @@
+Package {
+    name: "knurlcam"
+    toolchain: "0.0.28"
+    entry: "knurlcam.main"
+    ffi: Ffi {
+        symbols: ["kn_cam_*"]
+        macos: Link {
+            c_sources: ["mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "CoreMediaIO", "CoreImage", "IOKit", "SystemExtensions", "AppKit"]
+        }
+        linux: Link { c_sources: ["linux.c"] }
+    }
+}
