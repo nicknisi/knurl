@@ -27,10 +27,13 @@ case "$(uname -s)/$(uname -m)" in
     Linux/aarch64|Linux/x86_64)
         target=linux-$(uname -m)
         if [ "$target" = linux-aarch64 ]; then target=linux-arm64; fi
+        install -m 755 knurl-tray "$tmp/stage/knurl-tray"
+        cp packaging/knurl.desktop "$tmp/stage/"
         mkdir "$tmp/stage/lib"
         cp /usr/local/lib/libwgpu_native.so "$tmp/stage/lib/"
         cp "$(dirname "$(command -v blood)")/LICENSE.wgpu-native" "$tmp/stage/lib/"
         patchelf --set-rpath "\$ORIGIN/lib" "$tmp/stage/knurl-gui"
+        sh scripts/deb.sh "$tmp/stage" "$tmp/deb" "$version"
         ;;
     *) echo "Unsupported build host" >&2; exit 1 ;;
 esac

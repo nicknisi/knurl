@@ -20,6 +20,9 @@ if grep -q 'usb:duplicate' inventory; then exit 1; fi
 test ! -e "$cfg"
 ./knurl camera use Desk mac:built-in
 ./knurl check
+./knurl camera on
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["camera"]["enabled"] is True' "$cfg"
+./knurl camera off
 cp "$cfg" saved
 if ./knurl camera use Other Missing; then exit 1; fi
 if ./knurl camera use Desk usb:desk; then exit 1; fi
@@ -43,7 +46,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 assert json.loads(Path("profile").read_text()) == {
-    "au05": {"keys": {"voice": "fn"}}, "camera": {"sources": []}
+    "au05": {"keys": {"voice": "fn"}}, "camera": {"sources": [], "enabled": False}
 }
 PY
 ./knurl check link

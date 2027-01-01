@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Knurl
+Comment=Configure input devices, lights and cameras
+Exec=knurl-gui
+Icon=preferences-system
+Categories=Settings;HardwareSettings;
+Terminal=false
+Actions=Tray;
+
+[Desktop Action Tray]
+Name=Start Knurl Tray
+Exec=knurl desktop

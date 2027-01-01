@@ -5,6 +5,7 @@
 #import <IOKit/IOKitLib.h>
 #import <SystemExtensions/SystemExtensions.h>
 #include <signal.h>
+#include <unistd.h>
 
 static NSString *const extensionID = @"com.github.nicknisi.knurl.camera.extension";
 static NSString *const virtualID = @"E537B72D-8598-4CE1-B75F-413E825DE0D1";
@@ -196,17 +197,22 @@ static bool findCamera(void) {
 
 static Sender *sender;
 static volatile sig_atomic_t denied;
+static pid_t parent;
+int32_t kn_menu(void);
 
 int32_t kn_cam_start(const uint8_t *mode, size_t n) {
     @autoreleasepool {
+        if (n == 4 && !memcmp(mode, "menu", 4)) return kn_menu();
         signal(SIGINT, interrupted);
         signal(SIGTERM, interrupted);
-        if (n == 3 && !memcmp(mode, "run", 3)) {
+        if ((n == 7 && !memcmp(mode, "managed", 7)) || (n == 14 && !memcmp(mode, "desktop-camera", 14)))
+            parent = getppid();
+        if (parent || (n == 3 && !memcmp(mode, "run", 3))) {
             if (!findCamera()) {
                 fprintf(stderr, "Knurl Camera isn't available. Run knurl camera install and approve the extension first.\n");
                 return -1;
             }
-            fprintf(stderr, "Select Knurl Camera in your video app. Ctrl+C to stop.\n");
+            if (!parent) fprintf(stderr, "Select Knurl Camera in your video app. Ctrl+C to stop.\n");
             return 1;
         }
         [NSApplication sharedApplication];
@@ -225,7 +231,7 @@ int32_t kn_cam_start(const uint8_t *mode, size_t n) {
 int32_t kn_cam_tick(void) {
     @autoreleasepool {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
-        if (stopping) return -1;
+        if (stopping || (parent && getppid() != parent)) return -1;
         NSString *state = property(device, 'knrq');
         if (!state) {
             if (sender) return 0;

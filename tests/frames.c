@@ -4,6 +4,24 @@
 #include <assert.h>
 
 int main(void) {
+    // Check the sysfs device number against a harmless real character device.
+    char dir[] = "/tmp/knurl-video-XXXXXX";
+    assert(mkdtemp(dir) && !chdir(dir) && !mkdir("null", 0700));
+    struct stat st;
+    assert(!stat("/dev/null", &st));
+    FILE *number = fopen("null/dev", "w");
+    assert(number);
+    fprintf(number, "%u:%u\n", major(st.st_rdev), minor(st.st_rdev));
+    assert(!fclose(number));
+    int fd = open_node("./null");
+    assert(fd >= 0);
+    close(fd);
+    number = fopen("null/dev", "w");
+    assert(number);
+    fprintf(number, "%u:%u\n", major(st.st_rdev), minor(st.st_rdev) + 1);
+    assert(!fclose(number) && open_node("./null") == -1);
+    assert(!unlink("null/dev") && !rmdir("null") && !chdir("/") && !rmdir(dir));
+
     FILE *video = tmpfile();
     assert(video);
     output = fileno(video);

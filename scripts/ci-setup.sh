@@ -29,7 +29,7 @@ if [ -n "${wgpu:-}" ]; then
         libdigest-sha-perl libc6-dev linux-libc-dev pkg-config libwayland-dev libxcb1-dev \
         libxkbcommon-dev libxkbcommon-x11-dev libfreetype6-dev libharfbuzz-dev \
         libfontconfig1-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core \
-        xauth xvfb patchelf desktop-file-utils jq
+        xauth xvfb patchelf desktop-file-utils jq libayatana-appindicator3-dev dbus-daemon libglib2.0-bin
 fi
 
 fetch() {

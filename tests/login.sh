@@ -22,6 +22,13 @@ else
     grep -F "Exec=\"$HOME/knurl\" run \"$XDG_CONFIG_HOME/knurl/config.json\"" "$entry"
     if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$entry"; fi
 fi
+kn desktop
+grep -q 'desktop' "$entry"
+if [ "$(uname)" = Darwin ]; then
+    test "$(plutil -extract ProgramArguments.1 raw "$entry")" = desktop
+else
+    grep -F "Exec=\"$HOME/knurl\" desktop \"$XDG_CONFIG_HOME/knurl/config.json\"" "$entry"
+fi
 kn off
 test ! -e "$entry"
 printf 'unrelated\n' > "$entry"

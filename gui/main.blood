@@ -23,6 +23,7 @@ priv enum Msg {
     Open { index: u64 }
     ShowLights
     ShowCameras
+    ToggleCamera
     AddCamera { item: Camera }
     RaiseCamera { index: u64 }
     DropCamera { index: u64 }
@@ -143,7 +144,14 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             if index == 0 || index >= s.cfg.camera.sources.len() { return }
             s.cfg.camera.sources.swap(index, index - 1)
         }
-        .DropCamera { index } => { s.cfg.camera.sources.try_remove(index) }
+        .ToggleCamera => {
+            if s.cfg.camera.sources.is_empty() { return }
+            s.cfg.camera.enabled = !s.cfg.camera.enabled
+        }
+        .DropCamera { index } => {
+            s.cfg.camera.sources.try_remove(index)
+            if s.cfg.camera.sources.is_empty() { s.cfg.camera.enabled = false }
+        }
         .Target { name } => { choose_light(mut s.panel, name); return }
         .Brightness { value } => { s.panel.brightness = move value; return }
         .Kelvin { value } => { s.panel.kelvin = move value; return }

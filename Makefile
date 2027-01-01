@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN := $(DESTDIR)$(PREFIX)/bin
 
-.PHONY: all daemon gui camera camera-app install test
+.PHONY: all daemon gui camera app camera-app tray install install-tray test
 all: daemon gui camera
 
 daemon:
@@ -30,8 +30,15 @@ camera: camera/camera_profile.blood
 	cd camera && blood build --release --opt z
 	install -m 755 camera/knurlcam knurl-camera
 
-camera-app: camera
+app camera-app: gui
 	python3 camera/macos/bundle.py
+
+tray:
+	clang -Os -Wall -Wextra -Werror native/tray.c -o knurl-tray $$(pkg-config --cflags --libs ayatana-appindicator3-0.1)
+
+install-tray: install tray
+	install -m 755 knurl-tray "$(BIN)/knurl-tray"
+	install -Dm 644 packaging/knurl.desktop "$(DESTDIR)$(PREFIX)/share/applications/knurl.desktop"
 
 install: all
 	install -d "$(BIN)"
@@ -47,6 +54,7 @@ test: all
 	sh tests/login.sh
 	sh tests/lights.sh
 	sh tests/camera.sh
+	python3 tests/desktop.py
 	sh tests/replay.sh
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	clang -Wall -Wextra -Werror tests/voice.c -o "$$tmp/voice"; "$$tmp/voice"; \

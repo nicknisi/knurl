@@ -1,15 +1,17 @@
 # Knurl Camera
 
-Experimental 1280×720 video bridge. Select **Knurl Camera** in your call app, not a physical device. Start `knurl camera run` once per desktop session and leave it running while docking and undocking. Closing the editor doesn't stop it. Ctrl+C stops the bridge.
+Experimental 1280×720 video bridge. Select **Knurl Camera** in your call app, not a physical device. The normal Knurl manager handles the bridge, including after docking or undocking. Closing Settings doesn't stop it. Quitting the manager does.
 
 ## Choose your cameras
 
-Use **Camera > Refresh cameras** in `knurl-gui`. Add the desk camera first. Only add the laptop camera if you want automatic fallback to it during a call. Save the list. To use just one camera, add only that one. The CLI equivalent is:
+Open **Camera Sources** from the menu or **Camera** in `knurl-gui`. Refresh and add the desk camera first. Only add the laptop camera if you want automatic fallback to it during a call. Choose **Enable camera** and **Save**. Existing lists stay disabled until you opt in. The CLI equivalent is:
 
 ```sh
 knurl camera list
 knurl camera use "UVC Camera"             # replace with your actual camera name
 knurl camera use "Desk" "Laptop"          # replace the whole list in one command
+knurl camera on                          # persist opt-in for the manager
+knurl camera off                         # keep sources but disable the bridge
 knurl camera --config /path/to/config.json list
 ```
 
@@ -19,18 +21,18 @@ The list is an allowlist, not a search by label. When a client needs video the w
 
 ## macOS 15+ (Apple Silicon)
 
-This requires an Apple-signed **Knurl Camera.app** containing a Core Media I/O Camera Extension. Neither an ad-hoc CLI signature nor installing the Homebrew formula grants the entitlements. The app must stay in `/Applications`.
+The signed **Knurl.app** contains the menu, CLI, editor and Core Media I/O Camera Extension. Neither an ad-hoc CLI signature nor installing the Homebrew formula grants the entitlements. The app must stay in `/Applications`.
 
-1. Copy the signed app to `/Applications/Knurl Camera.app`.
-2. Run `knurl camera install`. Allow the extension in **System Settings > General > Login Items & Extensions > Camera Extensions**. Admin approval is required.
-3. Choose cameras, then run `knurl camera run`. Select **Knurl Camera** in your meeting app. Allow camera access if prompted. If the app cached its device list, reopen it after extension activation.
-4. To remove it, stop the worker, run `knurl camera uninstall`, then remove the app.
+1. Open `/Applications/Knurl.app`.
+2. Choose **Set Up Camera Extension** in the menu (or `knurl camera install`). Allow the extension in **System Settings > General > Login Items & Extensions > Camera Extensions**. Admin approval is required.
+3. Choose cameras, enable and save. Select **Knurl Camera** in your meeting app. Allow camera access if prompted. If the app cached its device list, reopen it after extension activation.
+4. To remove the extension, disable the camera, save, then choose **Remove Camera Extension** (or `knurl camera uninstall`) before removing the app.
 
 The extension advertises a fixed device and stream identity. It requests frames from the host only while clients use its output. The host reads the current user's config and owns AVFoundation capture. Virtual cameras are excluded. Knurl uses a USB serial when it can uniquely associate it with a camera, otherwise AVFoundation's device ID. If multiple indistinguishable cameras are attached or an identifier changes without a stable serial, reselect the source rather than trusting another device by name.
 
 ### Building the signed host
 
-From the repo root with Blood 0.0.28 and Xcode, `make camera-app` builds a **non-installable build check** if no signing variables are set. The unsigned check is not a distributable app. To make an installable build, provision these two explicit Apple identifiers under the same team:
+From the repo root with Blood 0.0.28 and Xcode, `make app` builds `dist/Knurl (local).app` if no signing variables are set. It supports local menu testing but **not** extension activation or distribution. To make an installable build, provision these two explicit Apple identifiers under the same team:
 
 | Target | Identifier | Capabilities |
 | --- | --- | --- |
@@ -45,10 +47,10 @@ export KNURL_SIGN_IDENTITY="Developer ID Application: Your Name (YOURTEAMID)"
 export KNURL_APP_PROFILE=/private/path/host.provisionprofile
 export KNURL_EXTENSION_PROFILE=/private/path/extension.provisionprofile
 export KNURL_BUILD=1
-make camera-app
+make app
 ```
 
-The result is `dist/Knurl Camera.app`. Use Apple's normal signing and notarization process for distribution. See [Creating a camera extension](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o) and [activating system extensions](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers). No system security settings need to be disabled.
+The result is `dist/Knurl.app`. Use Apple's normal signing and notarization process for distribution. See [Creating a camera extension](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o) and [activating system extensions](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers). No system security settings need to be disabled.
 
 ## Linux
 
@@ -60,7 +62,9 @@ sudo modprobe v4l2loopback video_nr=42 'card_label=Knurl Camera' exclusive_caps=
 
 Pick a free video number. If the module is already in use, add a separate device instead of unloading it. Grant your user access to the output and selected camera nodes using normal session ACLs. Don't run Knurl as root.
 
-The current backend supports USB cameras with a serial number, index-zero V4L2 capture node and uncompressed YUYV streaming. It does not use `/dev/videoN` as a camera identity. MJPEG-only and serial-less devices aren't supported. The loopback stays open across source changes. With `exclusive_caps=1`, start the worker **before** opening the meeting app. If the loopback itself is removed, restore it and restart the worker.
+The current backend supports USB cameras with a serial number, index-zero V4L2 capture node and uncompressed YUYV streaming. It does not use `/dev/videoN` as a camera identity. MJPEG-only and serial-less devices aren't supported. The loopback stays open across source changes. With `exclusive_caps=1`, enable the bridge and start Knurl **before** opening the meeting app. If the loopback is removed, restore it and save Settings again to retry.
+
+For diagnostics only, `knurl camera run` explicitly starts a foreground bridge with the saved sources even if automatic startup is off. Stop the existing manager before using this command. Ctrl+C stops the diagnostic bridge.
 
 ## Validation
 

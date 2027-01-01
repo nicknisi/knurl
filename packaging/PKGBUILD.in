@@ -1,0 +1,29 @@
+pkgname=knurl-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Manage input devices, lights and virtual cameras'
+arch=('x86_64')
+url='https://github.com/nicknisi/knurl'
+depends=('glibc>=2.36')
+provides=("knurl=$pkgver")
+conflicts=('knurl')
+optdepends=('libayatana-appindicator: desktop tray'
+            'wayland: editor' 'libxkbcommon: editor' 'libxcb: editor'
+            'harfbuzz: editor' 'fontconfig: editor' 'freetype2: editor'
+            'vulkan-icd-loader: editor' 'v4l2loopback-dkms: virtual camera'
+            'curl: light control' 'avahi: light discovery' 'nss-mdns: local hostnames'
+            'libpulse: microphone selection' 'xdotool: X11 app profiles')
+options=('!strip' '!debug')
+source=("knurl-$pkgver.tar.gz::$url/releases/download/v$pkgver/knurl-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    install -d "$pkgdir/usr/lib/knurl" "$pkgdir/usr/bin"
+    install -m755 knurl knurl-gui knurl-camera knurl-tray "$pkgdir/usr/lib/knurl/"
+    cp -R lib "$pkgdir/usr/lib/knurl/"
+    for tool in knurl knurl-gui; do ln -s "../lib/knurl/$tool" "$pkgdir/usr/bin/$tool"; done
+    install -Dm644 knurl.desktop "$pkgdir/usr/share/applications/knurl.desktop"
+    install -Dm644 camera/README.md "$pkgdir/usr/share/doc/knurl/camera/README.md"
+    install -Dm644 example.json "$pkgdir/usr/share/knurl/example.json"
+    cp README.md "$pkgdir/usr/share/doc/knurl/"
+}

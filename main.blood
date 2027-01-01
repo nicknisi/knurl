@@ -7,7 +7,10 @@ priv extern service Native {
     fn next(mut packet: [u8], probe: bool, asking: bool) -> i32 = "kn_next"
     fn watch(path: [u8]) = "kn_watch"
     fn job(program: [u8], config: [u8], action: [u8]) -> bool = "kn_job"
-    fn camera(program: [u8], mode: [u8], config: [u8]) -> bool = "kn_camera_exec"
+    fn launch(program: [u8], mode: [u8], config: [u8]) -> bool = "kn_exec"
+    fn lock(desktop: bool) -> bool = "kn_lock"
+    fn manage(program: [u8], config: [u8]) = "kn_manage"
+    fn finish() = "kn_finish"
     fn request(index: u8, function: u8, data: [u8], mut reply: [u8]) -> bool = "kn_request"
     fn send(event: i32) -> bool = "kn_send"
     fn close() = "kn_close"
@@ -192,7 +195,10 @@ priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = 
 
 priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, discover: bool = false) -> u8
     needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    let monitor = mode != "run"
+    let desktop = mode == "session"
+    let monitor = mode == "monitor" || mode == "probe"
+    if !monitor && !Native.lock(desktop) { return error("manager already running or lock unavailable") }
+    defer Native.finish()
     let probe = mode == "probe"
     let skipped = Set.new<str>()
     loop {
@@ -204,12 +210,20 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
         let state = State {}
         defer Native.close()
         if !Native.start(monitor, devices.au05.is_some(), devices.mx4.is_some(), discover) { return 1 }
+        if !monitor {
+            // Watch before a camera shutdown can block on the old worker.
+            Native.watch(path)
+            let camera = devices.camera.clone() ?? CameraConfig {}
+            let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? "") ?? ""
+            let dir = std.path.parent(exe) ?? ""
+            Native.manage(if camera.enabled && dir.starts_with("/") { camera_program(dir) } else { "" }, path)
+            if desktop { status_line("Inputs: waiting") }
+        }
         defer {
             drain(mut state, true)
             drain(mut state, false)
             restore_mouse(mouse)
         }
-        if !monitor { Native.watch(path) }
         if discover && devices.au05.is_none() && devices.mx4.is_none() {
             std.sys.Stdio.eprintln("Knurl listening for an AU05 or Bluetooth MX Master 4. Ctrl+C to stop.")
         } else if !probe { std.sys.Stdio.eprintln("Knurl listening. Ctrl+C to stop.") }
@@ -231,6 +245,7 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                     }
                 }
                 std.sys.Stdio.eprintln("MX Master 4 connected")
+                if desktop { status_line("MX Master 4: connected") }
             } else if event == 1001 {
                 for edge in mouse_events(mut mouse, packet) {
                     if !dispatch(mut state, mx, table, edge, monitor, path) { return error("MX output failed") }
@@ -239,11 +254,14 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                 drain(mut state, true)
                 mouse = Mouse {}
                 std.sys.Stdio.eprintln("MX Master 4 disconnected")
+                if desktop { status_line("MX Master 4: disconnected") }
             } else if event == 1003 {
                 drain(mut state, false)
                 std.sys.Stdio.eprintln("AU05 disconnected")
+                if desktop { status_line("AU05: disconnected") }
             } else if event == 1004 {
                 std.sys.Stdio.eprintln("AU05 connected")
+                if desktop { status_line("AU05: connected") }
             } else if event == 1007 || event == 1008 {
                 let device = if event == 1007 { "au05" } else { "mx4" }
                 if !discover || skipped.contains(device) || offers.contains(device) { continue }
@@ -258,7 +276,7 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                         continue
                     }
                 }
-                if read_config(path, table, discover) is .Some(updated) {
+                if read_config(path, table, discover || desktop) is .Some(updated) {
                     profile = updated
                     break
                 }
@@ -270,6 +288,10 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
             } else if !dispatch(mut state, au, table, event, monitor, path) { return error("AU05 output failed") }
         }
     }
+}
+
+priv fn status_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("knurl: desktop disconnected") }
 }
 
 priv fn config_dir() -> str needs { std.sys.Env } {
@@ -290,12 +312,23 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     if mode == "help" || mode == "--help" || mode == "-h" {
-        std.sys.Stdio.eprintln("usage: knurl run [file] | check [file] | monitor [au05|mx4] | probe | mic | app | login on|off|status | camera [--help] | lights [--help | discover | [NAME] COMMAND]")
+        std.sys.Stdio.eprintln("usage: knurl run [file] | desktop | check [file] | monitor [au05|mx4] | probe | mic | app | login on|desktop|off|status | camera [--help] | lights [--help | discover | [NAME] COMMAND]")
         return 0
     }
     if mode == "lights" { return lights_cli(args) }
     if mode == "camera" { return camera_cli(args) }
-    if args.len() > 2 || (args.len() == 2 && mode != "run" && mode != "check" && mode != "monitor" && mode != "login") {
+    if mode == "desktop" && args.len() <= 2 {
+        let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? "") ?? ""
+        let dir = std.path.parent(exe) ?? ""
+        if !dir.starts_with("/") { return error("cannot locate installation") }
+        let menu = if std.os.macos() { camera_program(dir) } else { "$dir/knurl-tray" }
+        if !Native.launch(menu, "menu", args.get_cloned(1) ?? config_path()) {
+            return error("desktop unavailable; install Knurl.app or the Linux tray and its dependencies")
+        }
+        return 0
+    }
+    let desktop = mode == "session" && args.len() == 2
+    if args.len() > 2 || (args.len() == 2 && !desktop && mode != "run" && mode != "check" && mode != "monitor" && mode != "login") {
         return error("unexpected arguments; see knurl --help")
     }
     if mode == "mic" {
@@ -325,16 +358,16 @@ priv fn cli(args: Vec<str>) -> u8
             std.sys.IoError { path, .. } => error("login setup failed: $path")
         }
     }
-    if mode != "run" && mode != "check" { return error("unknown command: $mode; see knurl --help") }
+    if mode != "run" && mode != "check" && !desktop { return error("unknown command: $mode; see knurl --help") }
     let path = args.get_cloned(1) ?? config_path()
     let discover = mode == "run" && args.len() == 1 && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
-    let .Some(profile) = read_config(path, table, discover) else { return 1 }
+    let .Some(profile) = read_config(path, table, discover || desktop) else { return 1 }
     if mode == "check" {
         std.sys.Stdio.eprintln("$path: OK")
         return 0
     }
-    if !discover && profile.devices.au05.is_none() && profile.devices.mx4.is_none() {
-        std.sys.Stdio.eprintln("No input devices configured. Use 'knurl lights' or 'knurl camera run' separately.")
+    if !discover && !desktop && profile.devices.au05.is_none() && profile.devices.mx4.is_none() && !(profile.devices.camera.clone() ?? CameraConfig {}).enabled {
+        std.sys.Stdio.eprintln("No input devices or camera enabled. Lights work on demand.")
         return 0
     }
     listen(mut profile, table, mode, path, discover)

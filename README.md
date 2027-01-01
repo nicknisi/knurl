@@ -6,7 +6,7 @@ A small peripheral manager for macOS and Linux, written in [Blood](https://blood
 
 ## Quick start
 
-Install the CLI and native editor with Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-tap/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/tap/knurl` first.
+For a single macOS app, use the [desktop install](#desktop-install) below. For the CLI and standalone editor, use Homebrew. On Homebrew versions that require tap trust, review the [formula](https://github.com/nicknisi/homebrew-tap/blob/main/Formula/knurl.rb) and run `brew trust --formula nicknisi/tap/knurl` first.
 
 ```sh
 brew install nicknisi/tap/knurl
@@ -22,7 +22,23 @@ Alternatively, use `mise use -g github:nicknisi/knurl@latest` or download the [r
 | Linux ARM64 | `knurl-linux-arm64.tar.gz` |
 | Linux x86-64 | `knurl-linux-x86_64.tar.gz` |
 
-For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized. Linux builds target glibc (2.34+ for the CLI, 2.38+ for the editor). The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
+For direct downloads, get `SHA256SUMS` from the same release. Verify the archive before extracting it, for example `grep '  knurl-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -`. Keep the executables together with the `lib/` directory on Linux. The macOS executables are ad-hoc signed, not notarized.
+
+Linux releases require glibc 2.36+ for the CLI and camera helper, and 2.38+ for the editor. Arch Linux and Ubuntu 24.04 meet both requirements. Debian 12 can run the CLI and camera helper, but not the editor. Ubuntu 22.04 needs a newer runtime than it ships. For a headless machine, `knurl` alone is enough for inputs and lights. The editor includes wgpu-native but still needs a Vulkan driver, Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig and FreeType.
+
+### Desktop install
+
+These packages apply to releases with the corresponding assets, not v0.3.0. Check the [release downloads](https://github.com/nicknisi/knurl/releases/latest) first. Choose **one** installer. Don't run a second manager in a terminal if your menu already started one. Maintainers: see [packaging and release setup](packaging/README.md).
+
+**macOS:** When a signed `Knurl.app.zip` is available, install with `brew install --cask nicknisi/tap/knurl` or put the extracted `Knurl.app` in `/Applications`. The cask includes both CLI commands. It should not be installed alongside the formula. Open Knurl for the menu bar controls. The first signed release needs Apple credentials; the CLI archive alone doesn't install the app. To build the menu locally, run `make app` and open `dist/Knurl (local).app`. This development build cannot activate the camera extension.
+
+**Arch (x86-64):** Install the verified release with `sudo pacman -U ./knurl-bin-<version>-1-x86_64.pkg.tar.zst`. The `knurl-bin` AUR recipe is also generated on release; AUR publication requires maintainer credentials. Install `libayatana-appindicator` for the optional tray and use `pacman -Qi knurl-bin` for other optional dependencies.
+
+**Ubuntu/Debian:** `sudo apt install ./knurl_<version>_amd64.deb` (use `arm64` on ARM). For a server, pass `--no-install-recommends` to avoid pulling in desktop dependencies. Example config: `/usr/share/knurl/example.json`. Neither package installs a camera driver, changes input permissions or starts a service.
+
+**Linux desktops:** `knurl desktop` starts the optional StatusNotifierItem tray and manager. Use a compatible host such as KDE, Waybar's tray or GNOME with AppIndicator support. The application launcher opens Settings and has a Start Knurl Tray action. Without a tray host use `knurl run` and open `knurl-gui` when needed. No tray or GTK libraries are loaded by the CLI.
+
+**Using the menu:** Open Settings to edit devices. Camera Sources opens the camera tab. Toggle Lights contacts saved lights only when clicked. Start at Login is off by default. Quit stops this menu's manager and video worker. Closing the editor doesn't stop either. To configure inputs interactively for the first time, stop the manager from the menu, run the command below, then press Ctrl+C and start the manager from the menu again.
 
 Check [permissions](#permissions), quit other remappers, then start in a terminal:
 
@@ -35,7 +51,7 @@ No config file is required. Connect an AU05 or pair an MX Master 4 over Bluetoot
 - **AU05:** hold Voice for Fn. Enter, Ctrl+C, Ctrl+], and the two wheel directions keep their normal actions. This doesn't select a microphone or start recording.
 - **MX Master 4:** map Back and Forward to browser navigation (Command+[ and Command+] on macOS, Alt+Left and Alt+Right on Linux). No DPI, SmartShift, wheel or haptic settings are written.
 - **Key Lights:** run `knurl lights` separately when you want them. The input manager doesn't scan your network.
-- **Virtual camera (experimental):** choose your cameras in priority order in the editor. See [Knurl Camera](#knurl-camera) for the separate OS setup.
+- **Virtual camera (experimental):** choose your cameras in priority order in the editor. See [Knurl Camera](#knurl-camera) for one-time system approval.
 
 Knurl adds only the approved section to `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). It preserves other sections, including lights, and follows existing dotfile symlinks. Customize in `knurl-gui` or edit the JSON. For a fixed set of devices, pass a path to `knurl run FILE`. Explicit profiles, noninteractive sessions and login startup only manage configured devices. Use `knurl check` to validate a saved profile.
 
@@ -72,29 +88,31 @@ make gui
 
 Choose **AU05** or **MX Master 4** to edit bindings and add app overrides. **MX settings** controls the mouse hardware. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
-`make install` installs `knurl`, `knurl-gui` and `knurl-camera` together in `~/.local/bin` without changing your config or login settings. For the daemon alone, install the built `knurl` binary wherever you keep user commands.
+`make install` installs `knurl`, `knurl-gui` and the internal camera helper together in `~/.local/bin` without changing your config or login settings. On Linux, `make install-tray` adds the optional tray and desktop entry (build dependency: `libayatana-appindicator3-dev` or Arch's `libayatana-appindicator`). For the daemon alone, install the built `knurl` binary wherever you keep user commands.
 
 ## Knurl Camera
 
 Select **Knurl Camera** once in your meeting app. The virtual device stays in place while its separate worker switches physical sources. If the desk camera disappears, Knurl tries the next camera you chose, or sends black frames if none are available. It switches back when the desk camera returns. No audio is routed.
 
-First follow the [macOS Camera Extension or Linux loopback setup](camera/README.md). The CLI archive alone does **not** install a system camera. Then open **Camera** in `knurl-gui`, add only the cameras you want, put the preferred one first, and save. Or use:
+First follow the [macOS Camera Extension or Linux loopback setup](camera/README.md). Open **Camera** in Settings, add only the cameras you want, put the preferred one first, choose **Enable camera**, and save. The manager starts the bridge for you. Or use:
 
 ```sh
 knurl camera list                         # names and private IDs, no video
 knurl camera use "Desk Camera" "Laptop"   # substitute names or IDs from list
-knurl camera run                          # keep running during calls
+knurl camera on                           # enable in the manager
+knurl camera off                          # disable, keep the priority list
 knurl camera clear                        # remove all approvals
 ```
 
-The worker reads `camera.sources` from the same JSON file. It only opens physical inputs while a client requests video. You don't need `knurl run`, and `knurl login on` doesn't start the camera. Keep `knurl-camera` beside `knurl`. Don't publish camera IDs: they can contain a USB serial number.
+The menu and `knurl run` use `camera.enabled` (default `false`) and `camera.sources` from the same JSON. Saving a list alone doesn't enable video. Once enabled, the worker opens physical inputs only on client demand. No extra camera command is needed. Don't publish camera IDs: they can contain a USB serial number.
 
 ## Start at login
 
 After installing and checking your default configuration:
 
 ```sh
-knurl login on
+knurl login on       # manager only, including explicitly enabled camera
+knurl login desktop  # instead, launch the menu and its manager
 knurl login status
 knurl login off      # undo
 ```
