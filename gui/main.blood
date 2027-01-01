@@ -23,8 +23,7 @@ priv struct Editor {
     light_target: str = "all"
     light_kind: str = "toggle"
     light_val: str = "60"
-    mx4_img: ui.ImageId = ui.ImageId.none()
-    au05_img: ui.ImageId = ui.ImageId.none()
+    art: Vec<ui.ImageId> = []
 }
 
 priv enum Msg {
@@ -39,9 +38,8 @@ priv enum Msg {
     Request { command: str }
     Poll
     Target { name: str }
-    Brightness { value: str }
-    Kelvin { value: str }
-    Forget
+    Level { name: str, kind: str, value: u64 }
+    Forget { name: str }
     AddApp
     DropApp
     Rename { value: str }
@@ -62,6 +60,7 @@ priv enum Msg {
     RenameCustomAu { old_input: str, new_input: str }
     Validate
     Save
+    Idle
 }
 
 priv fn config_path() -> str needs { std.sys.Env } {
@@ -179,15 +178,19 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             if s.cfg.camera.sources.is_empty() { s.cfg.camera.enabled = false }
         }
         .Target { name } => { choose_light(mut s.panel, name); return }
-        .Brightness { value } => { s.panel.brightness = move value; return }
-        .Kelvin { value } => { s.panel.kelvin = move value; return }
-        .Forget => {
-            if s.panel.target == "all" || s.panel.pending != "" { return }
-            s.cfg.lights.remove(s.panel.target)
-            s.panel.states.remove(s.panel.target)
+        .Level { name, kind, value } => {
+            if s.panel.pending != "" { return }
+            if s.panel.target != name { choose_light(mut s.panel, name) }
+            if kind == "brightness" { s.panel.brightness = "$value" } else { s.panel.kelvin = "$value" }
+            return
+        }
+        .Forget { name } => {
+            if s.panel.pending != "" { return }
+            s.cfg.lights.remove(name)
+            s.panel.states.remove(name)
             choose_light(mut s.panel, "all")
         }
-        .Request { .. } | .Poll => return
+        .Request { .. } | .Poll | .Idle => return
         .Open { index } => { s.cfg.devices[d].selected = index; sync_inspector(mut s); return }
         .Validate => {
             let why = problem(s.cfg)

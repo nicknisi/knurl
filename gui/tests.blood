@@ -160,8 +160,7 @@ test "light discovery preserves existing aliases and absent devices until explic
         assert std.sys.Fs.read_text(path)?.contains("old.local")
         update(mut s, .Save)
         assert !s.error && start(path).cfg.lights.len() == 2
-        update(mut s, .Target { name: "fill" })
-        update(mut s, .Forget)
+        update(mut s, .Forget { name: "fill" })
         update(mut s, .Save)
         let saved = start(path)
         assert saved.cfg.lights.len() == 1 && saved.cfg.lights.contains("desk")
@@ -240,13 +239,24 @@ test "visual diagrams stay within canvas stroke/triangle budgets and hit-test ac
     let dev = Device {}
     dev.profiles[0].rows.push(Binding { input: "back", action: "mod+leftbracket" })
     dev.profiles[0].rows.push(Binding { input: "gesture", action: "mod+tab" })
-    let c_mx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 496.0, 436.0), 0u64)
-    paint_mx4(mut c_mx, dev, "gesture")
-    assert c_mx.dropped() == 0u64 && c_mx.len() > 15u64
+    for k in [0.9f32, 1.0, 1.7] {
+        for selected in ["gesture", "actions", "middle", "shift"] {
+            let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, stage_width(mx4_stage(), k), 436.0 * k), 0u64)
+            paint_stage(mut c, mx4_stage(), dev, selected, k)
+            assert c.dropped() == 0u64 && c.len() > 20u64
+        }
+        let c_au = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, stage_width(au05_stage(), k), 380.0 * k), 0u64)
+        paint_stage(mut c_au, au05_stage(), dev, "voice", k)
+        assert c_au.dropped() == 0u64 && c_au.len() > 14u64
+    }
 
-    let c_au = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 496.0, 380.0), 0u64)
-    paint_au05(mut c_au, dev, "voice")
-    assert c_au.dropped() == 0u64 && c_au.len() > 10u64
+    // Every callout's highlighted area selects that same control when clicked.
+    for co in mx4_stage().left {
+        assert co.inputs.contains(hit_mx4(co.mark.x + co.mark.w * 0.5, co.mark.y + co.mark.h * 0.5, "shift") ?? "")
+    }
+    for co in au05_stage().left {
+        assert co.inputs.contains(hit_au05(co.mark.x + co.mark.w * 0.5, co.mark.y + co.mark.h * 0.5, "") ?? "")
+    }
 
     assert (hit_mx4(118.0, 115.0, "back") ?? "") == "middle"
     assert (hit_mx4(118.0, 115.0, "middle") ?? "") == "wheelup"
@@ -264,7 +274,7 @@ test "visual diagrams stay within canvas stroke/triangle budgets and hit-test ac
 
     // Verify embedded QOI hardware assets decode cleanly to exact RGBA dimensions.
     provide { DeviceAssets } {
-        for id in [0u32, 1u32] {
+        for id in 0u32..ART_COUNT.to_u32() {
             let w = DeviceAssets.width(id).to_u64()
             let h = DeviceAssets.height(id).to_u64()
             assert w > 0u64 && h > 0u64
@@ -296,11 +306,15 @@ test "light action builder and custom AU05 chords update draft cleanly" {
 priv fn test_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let rec = msg is .StartRecord
     provide { std.sys.MemFs } { update(mut s, move msg) }
-    if !s.locked && rec {
-        let ws_root = if s.device == 1 { ui.key("knurl").child("mx4-page").child("workspace") } else { ui.key("knurl").child("workspace") }
-        cmds.focus(ws_root.child("inspector-pane").child("recorder"))
-    }
+    if !s.locked && rec { cmds.focus(recorder_id()) }
     cmds
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: Editor, x: f32, y: f32) {
+    w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
+    w.input_with(mut s, .Up { x, y }, draw, test_on_msg)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 
 priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect needs { std.test.Asserts } {
@@ -313,106 +327,120 @@ priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect needs { std.test.Asserts
 
 priv fn near(a: f32, b: f32) -> bool { (a - b).abs() <= 1.0 }
 
-test "live ui.Scene layout aligns every leader line, handles canvas clicks, and records shortcuts" {
+priv fn within(inner: ui.Rect, outer: ui.Rect) -> bool {
+    inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 &&
+    inner.x + inner.w <= outer.x + outer.w + 0.5 && inner.y + inner.h <= outer.y + outer.h + 0.5
+}
+
+test "device page fits every window size, with callouts level with their lines" {
     provide { std.sys.MemFs } {
         let path = "/scene.json"
-        std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab"},"apps":{"firefox":{"back":"alt+left"}}},"au05":{"keys":{"voice":"fn"}}}"#)?
+        std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket"},"apps":{"firefox":{"back":"alt+left"}}},"au05":{"keys":{"voice":"fn"}}}"#)?
+        for size in [(1060.0f32, 700.0f32), (1280.0f32, 860.0f32), (1584.0f32, 1744.0f32)] {
+            for device in 0..2 {
+                let s = start(path)
+                update(mut s, .Select { device })
+                if device == 1 { update(mut s, .Open { index: 1 }) }
+                let w = ui.Scene.open<Msg>(512u64, size.0, size.1)
+                w.prefer(.Instant)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let body = ui.key("knurl").child("main").child("body")
+                let side = rect_of(w, ui.key("knurl").child("sidebar"))
+                let page = rect_of(w, body.child("page"))
+                let insp = rect_of(w, body.child("inspector"))
+                assert near(side.x + side.w, page.x) && near(page.x + page.w, insp.x) && near(insp.x + insp.w, size.0)
+
+                let plate_id = body.child("page").child("device").child("plate")
+                let bed = rect_of(w, plate_id)
+                let area = rect_of(w, plate_id.child("stage"))
+                assert within(area, bed) && within(bed, ui.Rect.new(page.x, page.y, page.w, 10000.0))
+                let st = if device == 1 { mx4_stage() } else { au05_stage() }
+                let k = area.h / st.h
+                assert k >= 0.9 && k <= 1.71
+                let sides = [("left", st.left), ("right", st.right)]
+                for pair in sides {
+                    let last: f32 = -100.0
+                    for co in pair.1 {
+                        let c = rect_of(w, plate_id.child("stage").child("rails").child(pair.0).child(co.key))
+                        assert near(c.y - area.y + c.h * 0.5, co.y * k)
+                        assert c.y >= last && within(c, area)
+                        last = c.y + c.h
+                    }
+                }
+            }
+        }
+        // A large window gets a larger picture.
+        assert stage_scale(mx4_stage(), 1000.0, 1000.0) > stage_scale(mx4_stage(), 560.0, 440.0)
+    }
+}
+
+test "pick a control from its label or the picture, then record a shortcut" {
+    provide { std.sys.MemFs } {
+        let path = "/scene.json"
+        std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab"}}}"#)?
         let s = start(path)
-        update(mut s, .Select { device: 1 })
-        let w = ui.Scene.open<Msg>(512u64, 1080.0, 760.0)
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
         w.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-
-        let mx_page = ui.key("knurl").child("mx4-page")
-        let ws = mx_page.child("workspace")
-        let prof = rect_of(w, ws.child("profiles"))
-        let stage_pane = rect_of(w, ws.child("stage-pane"))
-        let insp = rect_of(w, ws.child("inspector-pane"))
-        let hw = rect_of(w, mx_page.child("hardware"))
-        assert prof.x + prof.w < stage_pane.x
-        assert stage_pane.x + stage_pane.w < insp.x
-        assert insp.x + insp.w <= 1080.0
-        assert hw.y >= stage_pane.y + stage_pane.h
-
-        // Verify MX4 hotspot cards align to canvas leader-line Y endpoints.
-        let stage = ws.child("stage-pane").child("mx4-stage")
-        let sr = rect_of(w, stage)
-        assert sr.x >= stage_pane.x && sr.x + sr.w <= stage_pane.x + stage_pane.w
-        assert sr.y >= stage_pane.y && sr.y + sr.h <= stage_pane.y + stage_pane.h
-
-        let left = stage.child("mx4-rails").child("left-rail")
-        let right = stage.child("mx4-rails").child("right-rail")
-        let lkeys = ["gesture", "thumb", "forward", "back", "actions"]
-        let ly: Vec<f32> = [76.0, 146.0, 216.0, 286.0, 356.0]
-        for i in 0..lkeys.len() {
-            let r = rect_of(w, left.child(lkeys[i]))
-            assert near((r.y - sr.y) + r.h * 0.5, ly[i])
-        }
-        let rkeys = ["wheel", "middle", "shift"]
-        let ry: Vec<f32> = [94.0, 166.0, 238.0]
-        for i in 0..rkeys.len() {
-            let r = rect_of(w, right.child(rkeys[i]))
-            assert near((r.y - sr.y) + r.h * 0.5, ry[i])
-        }
-
-        // Click Gesture card -> mounts 5-way gesture pad in inspector.
-        let gr = rect_of(w, left.child("gesture"))
-        let gx = gr.x + gr.w * 0.5
-        let gy = gr.y + gr.h * 0.5
-        w.input_with(mut s, .Down { x: gx, y: gy }, draw, test_on_msg)
-        w.input_with(mut s, .Up { x: gx, y: gy }, draw, test_on_msg)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let body = ui.key("knurl").child("main").child("body")
+        let stage = body.child("page").child("device").child("plate").child("stage")
+        let g = rect_of(w, stage.child("rails").child("left").child("gesture"))
+        press(mut w, mut s, g.x + g.w * 0.5, g.y + g.h * 0.5)
         assert s.mx_control == "gesture"
-        assert w.slab.shown.find(ws.child("inspector-pane").child("gesture-pad")).is_some()
+        assert w.slab.shown.find(body.child("inspector").child("directions")).is_some()
 
-        // Click directly on Actions Ring inside the mouse graphic area (svg 53, 264 -> stage 193, 264).
-        let ax = sr.x + 193.0
-        let ay = sr.y + 264.0
-        w.input_with(mut s, .Down { x: ax, y: ay }, draw, test_on_msg)
-        w.input_with(mut s, .Up { x: ax, y: ay }, draw, test_on_msg)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let hit = rect_of(w, stage.child("rails").child("hit"))
+        let k = hit.h / 436.0
+        press(mut w, mut s, hit.x + 53.0 * k, hit.y + 264.0 * k)
         assert s.mx_control == "actions"
 
-        // Click Record keyboard shortcut, then press Ctrl+Left -> saves chord live!
-        let rec_r = rect_of(w, ws.child("inspector-pane").child("recorder"))
-        let rx = rec_r.x + rec_r.w * 0.5
-        let ry_pt = rec_r.y + rec_r.h * 0.5
-        w.input_with(mut s, .Down { x: rx, y: ry_pt }, draw, test_on_msg)
-        w.input_with(mut s, .Up { x: rx, y: ry_pt }, draw, test_on_msg)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let rec = rect_of(w, recorder_id())
+        press(mut w, mut s, rec.x + rec.w * 0.5, rec.y + rec.h * 0.5)
         assert s.recording
         w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { ctrl: true } }, draw, test_on_msg)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert !s.recording
         assert (lookup_binding(s.cfg.devices[1].profiles[0], "actions") ?? "") == "ctrl+left"
-
-        // Switch to firefox app override: verify app-bar + mx4-stage stay inside stage-pane.
-        ui.dispatch_with(mut w, mut s, .Open { index: 1 }, draw, test_on_msg)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let sr_app = rect_of(w, stage)
-        let sp_app = rect_of(w, ws.child("stage-pane"))
-        assert sr_app.y + sr_app.h <= sp_app.y + sp_app.h
-
-        // Switch to AU05 tab: verify AU05 hotspot cards align to straight key leaders and knob leaders.
-        ui.dispatch_with(mut w, mut s, .Select { device: 0 }, draw, test_on_msg)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let au_ws = ui.key("knurl").child("workspace")
-        let au = au_ws.child("stage-pane").child("au05-wrap").child("au05-stage")
-        let aur = rect_of(w, au)
-        let aul = au.child("au05-rails").child("left-rail")
-        let auright = au.child("au05-rails").child("right-rail")
-        let aul_keys = ["voice", "enter", "cancel"]
-        let aul_y: Vec<f32> = [196.0, 256.0, 316.0]
-        for i in 0..aul_keys.len() {
-            let r = rect_of(w, aul.child(aul_keys[i]))
-            assert near((r.y - aur.y) + r.h * 0.5, aul_y[i])
-        }
-        let aur_keys = ["knob-press", "knob-turn"]
-        let aur_y: Vec<f32> = [82.0, 154.0]
-        for i in 0..aur_keys.len() {
-            let r = rect_of(w, auright.child(aur_keys[i]))
-            assert near((r.y - aur.y) + r.h * 0.5, aur_y[i])
-        }
     }
+}
+
+test "a slider lands where it was clicked and can be left unchanged again" {
+    let s = Editor { path: "/config.json", device: 1 }
+    let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let row = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("feel").child("rows").child("haptics")
+    let track = rect_of(w, row.child("slider").child("action"))
+    press(mut w, mut s, track.x + track.w * 0.5, track.y + track.h * 0.5)
+    assert s.cfg.settings[2] == "50" && s.dirty
+    let undo = rect_of(w, row.child("reset").child("action"))
+    press(mut w, mut s, undo.x + undo.w * 0.5, undo.y + undo.h * 0.5)
+    assert s.cfg.settings[2] == ""
+}
+
+test "dragging a light only changes the draft and never the config" {
+    let s = Editor { path: "/config.json", lighting: true }
+    s.cfg.lights.insert("desk", Light { host: "desk.local", serial: "AAA" })
+    s.cfg.lights.insert("fill", Light { host: "fill.local", serial: "BBB" })
+    s.panel.states.insert("desk", Reading { status: "ok", on: true, brightness: 20, kelvin: 4000 })
+    provide { std.sys.MemFs } {
+        update(mut s, .Level { name: "desk", kind: "brightness", value: 70 })
+        assert s.panel.target == "desk" && s.panel.brightness == "70" && s.panel.kelvin == "4000" && !s.dirty
+        update(mut s, .Level { name: "fill", kind: "temperature", value: 5000 })
+        assert s.panel.target == "fill" && s.panel.brightness == "" && s.panel.kelvin == "5000"
+        s.panel.pending = "desk:on"
+        update(mut s, .Level { name: "desk", kind: "brightness", value: 5 })
+        update(mut s, .Forget { name: "desk" })
+        assert s.panel.target == "fill" && s.cfg.lights.len() == 2
+    }
+}
+
+test "app names and paths are shortened for display only" {
+    assert app_label("com.figma.Desktop") == "Figma" && app_label("com.mitchellh.ghostty") == "Ghostty"
+    assert app_label("firefox") == "Firefox" && app_label("") == "New app" && app_label("com.apple.Terminal") == "Terminal"
+    assert short_path("/Users/me/.config/knurl/config.json") == "~/.config/knurl/config.json"
+    assert short_path("/etc/knurl.json") == "/etc/knurl.json"
 }

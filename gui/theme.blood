@@ -1,0 +1,238 @@
+namespace knurlgui
+
+// One palette and one set of controls for every page. TUSK means "selected" or "save"; nothing else uses it.
+priv const SIDE: u32 = 0x0b0f16
+priv const BASE: u32 = 0x10151e
+priv const PLATE: u32 = 0x171e2a
+priv const RAISED: u32 = 0x242e3e
+priv const HOVER: u32 = 0x303c50
+priv const LINE: u32 = 0x263041
+priv const TEXT: u32 = 0xeef2f7
+priv const SOFT: u32 = 0xaab5c5
+priv const FAINT: u32 = 0x8593a8
+priv const TUSK: u32 = 0x87e3cb
+priv const TUSK_HI: u32 = 0xa6efd9
+priv const TUSK_INK: u32 = 0x0d2622
+priv const TUSK_BED: u32 = 0x1b3335
+priv const WARN: u32 = 0xffac97
+priv const AMBER: u32 = 0xf2c97d
+priv const INHERITED: u32 = 0x8fb8e8
+
+priv const SIDEBAR_W: f32 = 196.0
+priv const INSPECTOR_W: f32 = 316.0
+
+// Order matches SPECS in gui/assets/build.py.
+priv const ART_MX4: u64 = 0
+priv const ART_AU05: u64 = 1
+priv const ART_LOGO: u64 = 2
+priv const ART_NARWHAL: u64 = 3
+priv const ART_ICONS: u64 = 4
+priv const ART_COUNT: u64 = 8
+
+priv fn ink(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+priv fn clear() -> Option<ui.Color> { .Some(ui.Color.clear()) }
+priv fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+priv fn line() -> ui.Box { ui.Box { gap: 8.0, align: .Center } }
+priv fn type_style(size: f32, color: u32, face: u8) -> ui.Style {
+    ui.Style { font: ui.Font { size_pt: size, face }, color: ink(color) }
+}
+priv fn heading() -> ui.Style { type_style(20.0, TEXT, ui.FACE_SEMIBOLD) }
+priv fn title() -> ui.Style { type_style(15.0, TEXT, ui.FACE_SEMIBOLD) }
+priv fn strong() -> ui.Style { type_style(13.0, TEXT, ui.FACE_MEDIUM) }
+priv fn muted() -> ui.Style { type_style(12.0, SOFT, ui.FACE_REGULAR) }
+priv fn faint() -> ui.Style { type_style(11.5, FAINT, ui.FACE_REGULAR) }
+
+priv fn artwork(s: Editor, mut v: ui.View<Msg>, key: str, id: u64, w: f32, h: f32, opacity: f32) {
+    if id < s.art.len() && s.art[id].raw != 0u32 {
+        v.image_styled(key, ui.Size { w, h }, s.art[id], v.style(ui.Style { opacity }))
+    } else {
+        v.spacer(key, fixed(w), fixed(h))
+    }
+    v.decorative()
+}
+
+priv fn hairline(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: fixed(1.0), style: v.style(ui.Style { bg: ink(LINE) }) })
+}
+
+priv fn plate(mut v: ui.View<Msg>, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style { bg: ink(PLATE), radius: 12.0, pad })
+}
+
+priv fn push_style(primary: bool) -> ui.Style {
+    ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(12.0, 6.0),
+        bg: ink(if primary { TUSK } else { RAISED }),
+        color: ink(if primary { TUSK_INK } else { TEXT }),
+        hover_bg: ink(if primary { TUSK_HI } else { HOVER }),
+        pressed_bg: ink(if primary { TUSK_HI } else { HOVER }),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.5, align: .Center }
+    }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, move msg: Msg) {
+    v.button_box(key, label, .Hug, fixed(30.0), v.style(push_style(primary)), move msg)
+}
+
+// For actions that undo or remove. Quiet until hovered.
+priv fn ghost(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = ui.Style {
+        bg: clear(), hover_bg: ink(RAISED), pressed_bg: ink(RAISED), color: ink(SOFT), hover_color: ink(TEXT),
+        pad: ui.Insets.xy(9.0, 5.0), ..push_style(false)
+    }
+    v.button_box(key, label, .Hug, fixed(28.0), v.style(st), move msg)
+}
+
+priv fn icon_ghost(mut v: ui.View<Msg>, key: str, label: str, symbol: str, move msg: Msg) {
+    v.stack(key, ui.Box { w: fixed(26.0), h: fixed(26.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: clear(), hover_bg: ink(RAISED), pressed_bg: ink(RAISED), radius: 6.0, pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(6.0) }) { mut v =>
+            v.decorative()
+            v.system_symbol("symbol", symbol, 14.0, 11.5, ui.FACE_MEDIUM, ui.IconTint.Color { color: ui.Color.from_rgb(SOFT, 1.0) })
+        }
+    }
+}
+
+// One choice out of a few. No match leaves every option unselected.
+priv fn segments(mut v: ui.View<Msg>, key: str, w: ui.Sizing, labels: [str], selected: Option<u64>, pick: |u64| -> Msg) {
+    let bed = v.style(ui.Style { bg: ink(SIDE), radius: 8.0, border_w: 1.0, border: ink(LINE), pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { w, h: fixed(30.0), gap: 2.0, style: bed }) { mut v =>
+        for i in 0..labels.len() {
+            let on = selected is .Some(at) && at == i
+            let st = v.style(ui.Style {
+                radius: 6.0, pad: ui.Insets.xy(3.0, 3.0),
+                bg: if on { ink(HOVER) } else { clear() },
+                hover_bg: ink(if on { HOVER } else { RAISED }), pressed_bg: ink(HOVER),
+                color: ink(if on { TEXT } else { SOFT }), hover_color: ink(TEXT),
+                font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.0, align: .Center }
+            })
+            v.button_box("opt-$i", labels[i], if w is .Hug { .Hug } else { .Fill }, .Fill, st, pick(i))
+        }
+    }
+}
+
+// Tabs that choose what the page edits: all apps or one app, for instance.
+priv fn scope_tab(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(11.0, 5.0),
+        bg: if active { ink(TUSK_BED) } else { clear() },
+        hover_bg: ink(if active { TUSK_BED } else { RAISED }), pressed_bg: ink(RAISED),
+        color: ink(if active { TUSK } else { SOFT }), hover_color: ink(if active { TUSK } else { TEXT }),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.5, align: .Center }
+    })
+    v.button_box(key, label, .Hug, fixed(28.0), st, move msg)
+}
+
+// A full-width choice with its shortcut or detail on the right.
+priv fn option_row(mut v: ui.View<Msg>, key: str, label: str, detail: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: fixed(30.0) }) { mut v =>
+        let st = v.style(ui.Style {
+            radius: 6.0, pad: ui.Insets.xy(10.0, 6.0),
+            bg: if on { ink(TUSK_BED) } else { clear() },
+            hover_bg: ink(if on { TUSK_BED } else { RAISED }), pressed_bg: ink(RAISED),
+            color: ink(if on { TUSK } else { TEXT }),
+            font: ui.Font { face: if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, size_pt: 12.5 }
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        if detail != "" {
+            v.row("detail", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.space()
+                v.label_styled(detail, v.style(type_style(12.0, if on { TUSK } else { FAINT }, ui.FACE_REGULAR)))
+            }
+        }
+    }
+}
+
+// Hints share the text color unless the field is styled as empty.
+priv fn entry_style(mut v: ui.View<Msg>, value: str) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: ink(SIDE), radius: 7.0, border_w: 1.0, border: ink(LINE), pad: ui.Insets.xy(10.0, 7.0),
+        color: ink(if value == "" { FAINT } else { TEXT }), caret_ink: ink(TEXT), font: ui.Font { size_pt: 12.5 }
+    })
+}
+
+@derive(Copy)
+priv struct Track { warm: bool = false, active: bool = true }
+
+// `change` runs while dragging, `commit` on release and for each keyboard step.
+priv fn slider(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: f32,
+    spec: ui.kit.SliderSpec,
+    track: Track,
+    change: |f32| -> Msg,
+    commit: |f32| -> Msg,
+) {
+    let thumb: f32 = 16.0
+    let ratio = ui.kit.slider_ratio(value, spec)
+    let travel = spec.width - thumb
+    let at = travel * ratio
+    v.stack(key, ui.Box { w: fixed(spec.width), h: fixed(24.0) }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let up = commit(ui.kit.slider_step_by(value, 1, spec))
+        let down = commit(ui.kit.slider_step_by(value, -1, spec))
+        v.button_box("action", "", .Fill, .Fill, v.style(ui.Style { bg: clear(), pad: ui.Insets.zero() }), up.clone())
+        v.describe_label(label)
+        v.describe_range(value, spec.min, spec.max, true, true)
+        v.on_drag { ev: ui.DragEvent =>
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - thumb
+            let r = if span > 0.0 { (ev.x - ev.rect.x - thumb * 0.5) / span } else { 0.0 }
+            let next = ui.kit.slider_from_ratio(r, spec)
+            if ev.kind is .End { return .Some(commit(next)) }
+            if track.active && next == value { .None } else { .Some(change(next)) }
+        }
+        v.on_key(.Left, ui.Mods {}, down.clone())
+        v.on_key(.Down, ui.Mods {}, move down)
+        v.on_key(.Right, ui.Mods {}, up.clone())
+        v.on_key(.Up, ui.Mods {}, move up)
+        v.stack("visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("track-row", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                let bed = if track.warm {
+                    let fade = ui.Gradient { from: ui.Color.from_rgb(0xffb266, 1.0), to: ui.Color.from_rgb(0xbcd9ff, 1.0) }
+                    ui.Style { corners: .Capsule, gradient: .Some(fade), opacity: if track.active { 1.0 } else { 0.45 } }
+                } else { ui.Style { corners: .Capsule, bg: ink(HOVER), clip_children: true } }
+                v.row("track", ui.Box { h: fixed(4.0), style: v.style(bed) }) { mut v =>
+                    if !track.warm && track.active && ratio > 0.0 {
+                        v.rect("fill", ui.Box { w: fixed(at + thumb * 0.5), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: ink(SOFT) }) })
+                    }
+                }
+            }
+            v.row("thumb-row", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at, top: 0.0, right: travel - at, bottom: 0.0 } }) { mut v =>
+                let knob = ui.Style {
+                    corners: .Circle, bg: ink(if track.active { TEXT } else { PLATE }), focus_for: owner,
+                    border_w: if track.active { 0.0 } else { 2.0 }, border: ink(FAINT),
+                    shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.3
+                }
+                v.rect("thumb", ui.Box { w: fixed(thumb), h: fixed(thumb), style: v.style(knob) })
+            }
+        }
+    }
+}
+
+// Draw a shortcut as keycaps and anything else as one chip.
+priv fn keycaps(mut v: ui.View<Msg>, key: str, action: str) {
+    let plain = action.starts_with("exec:") || action.starts_with("light:") || !action.contains("+")
+    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        let words: Vec<str> = []
+        if plain { words.push(format_action(action)) } else { for part in action.split("+") { words.push(format_key_token(part)) } }
+        for i in 0..words.len() {
+            let cap = v.style(ui.Style { bg: ink(RAISED), radius: 7.0, border_w: 1.0, border: ink(0x3d4b62), shadow_blur: 2.0, shadow_dy: 1.5, shadow_alpha: 0.4 })
+            v.row("cap-$i", ui.Box { w: .Hug, h: fixed(32.0), min_w: 32.0, max_w: 190.0, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0), style: cap }) { mut v =>
+                v.label_styled(words[i], v.style(type_style(14.0, TEXT, ui.FACE_MEDIUM)))
+            }
+        }
+    }
+}
+
+priv fn empty_state(s: Editor, mut v: ui.View<Msg>, heading_text: str, body: str) {
+    artwork(s, mut v, "narwhal", ART_NARWHAL, 96.0, 96.0, 1.0)
+    v.text("empty-title", heading_text, v.style(title()))
+    v.text_box("empty-body", body, fixed(380.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
+}

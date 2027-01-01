@@ -93,7 +93,7 @@ make gui
 ./gui/knurlgui                           # or ./gui/knurlgui path/to/config.json
 ```
 
-Choose **AU05** or **MX Master 4** to edit bindings, add app overrides, and tune MX Master 4 hardware & sensitivity sliders on the same tab. Select **Validate**, then **Save**. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
+Choose **AU05 Vibe Key** or **MX Master 4**, then click a control on the picture to change what it does. The tabs above the picture switch between all apps and one app. MX Master 4 hardware settings are on the same page. **Save** checks the config before writing it. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Key Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
 `make install` installs `knurl`, `knurl-gui` and the internal camera helper together in `~/.local/bin` without changing your config or login settings. On Linux, `make install-tray` adds the optional tray and desktop entry (build dependency: `libayatana-appindicator3-dev` or Arch's `libayatana-appindicator`). For the daemon alone, install the built `knurl` binary wherever you keep user commands.
 
@@ -212,7 +212,7 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 
 Connect provisioned Key Lights to the same local network as your computer. **Run `knurl lights` or go straight to `knurl lights toggle`.** When no lights are saved, Knurl shows the lights it found and asks once. Confirm to save them privately alongside existing bindings. For a first command that changes a light, type `y` to save and perform the command. Declining leaves both the config and the lights unchanged.
 
-Omit the name to target all saved lights. Once configured, Knurl never substitutes newly discovered lights for offline ones. To add more, use **Lights > Find lights** in the editor, then **Save**. Discovery merges by serial, keeping aliases and lights that are temporarily absent. **Refresh** reads current settings. Power and level controls act immediately; **Forget** removes the light from the configuration when you save.
+Omit the name to target all saved lights. Once configured, Knurl never substitutes newly discovered lights for offline ones. To add more, use **Key Lights > Find lights** in the editor, then **Save**. Discovery merges by serial, keeping aliases and lights that are temporarily absent. **Refresh** reads current settings. Power and level controls act immediately; **Forget** removes the light from the configuration when you save.
 
 ```sh
 knurl lights                             # status and first-run setup

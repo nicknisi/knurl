@@ -1,0 +1,192 @@
+namespace knurlgui
+
+priv struct Preset { label: str, action: str }
+
+priv fn preset_list(mut v: ui.View<Msg>, key: str, input: str, current: str, presets: Vec<Preset>, show_keys: bool) {
+    v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0..presets.len() {
+            let p = presets[i]
+            let detail = if show_keys { format_action(p.action) } else { "" }
+            option_row(mut v, "preset-$i", p.label, detail, current == p.action, .SetControlAction { input: input.clone(), action: p.action.clone() })
+        }
+    }
+}
+
+// Controls that share one callout, such as the five gesture directions, each keep their own action.
+priv fn sub_controls(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let sel = active_input(s)
+    let (inputs, labels): (Vec<str>, Vec<str>) =
+        if s.device == 1 && is_mx_gesture(sel) {
+            (["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"], ["Tap", "Swipe up", "Swipe down", "Swipe left", "Swipe right"])
+        } else if s.device == 1 && is_mx_thumb_wheel(sel) { (["thumbleft", "thumbright"], ["Roll left", "Roll right"]) }
+        else if s.device == 1 && is_mx_main_wheel(sel) { (["wheelup", "wheeldown"], ["Scroll up", "Scroll down"]) }
+        else if s.device == 0 && is_au_knob_turn(sel) { (["wheelup", "wheeldown"], ["Turn left", "Turn right"]) }
+        else { ([], []) }
+    if inputs.is_empty() { return }
+    v.col("directions", ui.Box { gap: 1.0, style: plate(mut v, ui.Insets.all(4.0)) }) { mut v =>
+        for i in 0..inputs.len() {
+            let (action, _) = resolved_binding(dev, inputs[i])
+            option_row(mut v, inputs[i], labels[i], format_action(action), sel == inputs[i], .SelectControl { input: inputs[i].clone() })
+        }
+    }
+}
+
+priv fn shortcut_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
+    let label = if s.recording { "Press a shortcut, or Esc to cancel" } else { "Record a shortcut" }
+    let st = ui.Style {
+        radius: 8.0, border_w: 1.0, border: ink(if s.recording { AMBER } else { HOVER }),
+        bg: ink(if s.recording { 0x2c2618 } else { RAISED }), hover_bg: ink(if s.recording { 0x2c2618 } else { HOVER }),
+        color: ink(if s.recording { AMBER } else { TEXT }), ..push_style(false)
+    }
+    v.button_box("recorder", label, .Fill, fixed(38.0), v.style(st), if s.recording { .CancelRecord } else { .StartRecord })
+    if s.recording {
+        v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.focus_change())) { move ev =>
+            if ev.kind is .Blur { return .Send(.CancelRecord) }
+            if capture_key_event(ev) is .Some(chord_str) {
+                if chord_str == "" { return .Send(.CancelRecord) }
+                return .Send(.RecordKey { action: chord_str })
+            }
+            .Take
+        }
+    }
+    let presets: Vec<Preset> = if std.os.macos() { [
+        Preset { label: "Back", action: "mod+leftbracket" }, Preset { label: "Forward", action: "mod+rightbracket" },
+        Preset { label: "Previous space", action: "ctrl+left" }, Preset { label: "Next space", action: "ctrl+right" },
+        Preset { label: "App windows", action: "ctrl+down" }, Preset { label: "Switch apps", action: "mod+tab" },
+        Preset { label: "Spotlight", action: "mod+space" },
+        Preset { label: "Copy", action: "mod+c" }, Preset { label: "Paste", action: "mod+v" },
+        Preset { label: "New tab", action: "mod+t" }, Preset { label: "Close", action: "mod+w" },
+    ] } else { [
+        Preset { label: "Back", action: "alt+left" }, Preset { label: "Forward", action: "alt+right" },
+        Preset { label: "Previous workspace", action: "ctrl+left" }, Preset { label: "Next workspace", action: "ctrl+right" },
+        Preset { label: "Launcher", action: "meta+space" }, Preset { label: "Switch windows", action: "alt+tab" },
+        Preset { label: "Copy", action: "ctrl+c" }, Preset { label: "Paste", action: "ctrl+v" },
+        Preset { label: "New tab", action: "ctrl+t" }, Preset { label: "Close", action: "ctrl+w" },
+    ] }
+    preset_list(mut v, "shortcuts", input, direct, presets, true)
+}
+
+priv fn mouse_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
+    preset_list(mut v, "mouse", input, direct, [
+        Preset { label: "Middle click", action: "middleclick" },
+        Preset { label: "Back click", action: "backclick" }, Preset { label: "Forward click", action: "forwardclick" },
+        Preset { label: "Scroll up", action: "wheelup" }, Preset { label: "Scroll down", action: "wheeldown" },
+        Preset { label: "Scroll left", action: "scrollleft" }, Preset { label: "Scroll right", action: "scrollright" },
+    ], false)
+}
+
+priv fn set_level(target: str, kind: str, next: f32) -> Msg {
+    Msg.SetLightDraft { target: target.clone(), kind: kind.clone(), value: "${std.f32.round(next).to_u64()}" }
+}
+
+priv fn light_inspector(s: Editor, direct: str, mut v: ui.View<Msg>) {
+    if s.cfg.lights.is_empty() {
+        v.text("no-lights", "Add your Elgato Key Lights first, then choose what this control does to them.", v.style(muted()))
+        button(mut v, "goto-lights", "Set up lights", false, .ShowLights)
+        return
+    }
+    let tgt = if s.light_target == "all" || s.cfg.lights.contains(s.light_target) { s.light_target.clone() } else { "all" }
+    // Show a choice only when this control really has a light action.
+    let kind = if direct.starts_with("light:") { s.light_kind.clone() } else { "" }
+    let val = s.light_val.clone()
+    let names: Vec<str> = ["all"]
+    for name in s.cfg.lights.keys_view() { names.push(name.clone()) }
+    if names.len() > 2 {
+        v.col("targets", ui.Box { gap: 1.0, style: plate(mut v, ui.Insets.all(4.0)) }) { mut v =>
+            for name in names {
+                let label = if name == "all" { "All lights" } else { name.clone() }
+                let next = if kind == "" { "toggle" } else { kind.clone() }
+                option_row(mut v, "light-$name", label, "", kind != "" && tgt == name, .SetLightDraft { target: name.clone(), kind: next, value: val.clone() })
+            }
+        }
+    }
+    v.col("modes", ui.Box { gap: 1.0 }) { mut v =>
+        let kinds = ["toggle", "on", "off", "brightness", "temperature"]
+        let labels = ["Turn on or off", "Turn on", "Turn off", "Set brightness", "Set temperature"]
+        for i in 0..kinds.len() {
+            let value = if kinds[i] == kind { val.clone() } else if kinds[i] == "temperature" { "4500" } else { "60" }
+            option_row(mut v, kinds[i], labels[i], "", kind == kinds[i], .SetLightDraft { target: tgt.clone(), kind: kinds[i].clone(), value })
+        }
+    }
+    if kind == "brightness" || kind == "temperature" {
+        let warm = kind == "temperature"
+        let spec = if warm { KELVIN } else { PERCENT }
+        let at = (std.num.parse_u64(val) ?? 60).to_f32()
+        v.row("level", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+            slider(mut v, "slider", if warm { "Temperature" } else { "Brightness" }, at, ui.kit.SliderSpec { width: 196.0, ..spec }, Track { warm },
+                { next => set_level(tgt, kind, next) }, { next => set_level(tgt, kind, next) })
+            v.text_box("value", if warm { "$val K" } else { "$val%" }, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..strong() }))
+        }
+    }
+}
+
+priv fn special_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
+    let presets: Vec<Preset> = []
+    if std.os.macos() { presets.push(Preset { label: "Mission Control", action: "missioncontrol" }) }
+    presets.push(Preset { label: "Hold Fn (push to talk)", action: "fn" })
+    presets.push(Preset { label: "Use the AU05 microphone", action: "mic" })
+    presets.push(Preset { label: "Do nothing", action: "none" })
+    preset_list(mut v, "system", input, direct, presets, false)
+}
+
+priv fn command_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
+    let cmd_val = if direct.starts_with("exec:") { direct[5..].clone() } else { "" }
+    let target = input.clone()
+    v.label_styled("Program", v.style(muted()))
+    v.field("exec-${s.inspector_rev}", "Path or name, such as open-notes", cmd_val, ui.FieldSpec { style: entry_style(mut v, cmd_val) }) { move next =>
+        let act = if next.trim() == "" { "" } else { "exec:$next" }
+        Msg.SetControlActionRaw { input: target.clone(), action: act }
+    }
+    v.text("exec-note", "Runs without a shell and stops after 2 seconds. Only load configs you trust.", v.style(faint()))
+}
+
+priv fn inspector_contents(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    let input = active_input(s)
+    let direct = lookup_binding(dev.profiles[dev.selected], input) ?? ""
+    let (resolved, inherited) = resolved_binding(dev, input)
+
+    v.text("control", control_title(s.device, input), v.style(title()))
+    v.row("current", ui.Box { gap: 8.0, align: .Center, min_h: 34.0 }) { mut v =>
+        if resolved == "" { v.label_styled(UNSET, v.style(type_style(13.0, SOFT, ui.FACE_REGULAR))) }
+        else { keycaps(mut v, "keys", resolved) }
+        v.space()
+        if direct != "" {
+            ghost(mut v, "clear", if dev.selected > 0 { "Use All apps" } else { "Clear" }, .SetControlAction { input: input.clone(), action: "" })
+        } else if inherited { v.label_styled("From All apps", v.style(type_style(12.0, INHERITED, ui.FACE_REGULAR))) }
+    }
+    if s.device == 0 && !AU_STANDARD.contains(input) {
+        v.label_styled("Key combination it sends", v.style(muted()))
+        let old = input.clone()
+        v.field("au-in-${s.inspector_rev}", "Such as ctrl+shift+p", input, ui.FieldSpec { style: entry_style(mut v, input) }) { move next =>
+            Msg.RenameCustomAu { old_input: old.clone(), new_input: move next }
+        }
+    }
+    sub_controls(s, dev, mut v)
+    segments(mut v, "kinds", .Fill, ["Keys", "Mouse", "Lights", "System", "Run"], .Some(s.action_tab.to_u64())) { i => Msg.SetActionTab { tab: i.to_u8() } }
+
+    if s.action_tab == 1u8 { mouse_inspector(input, direct, mut v) }
+    else if s.action_tab == 2u8 { light_inspector(s, direct, mut v) }
+    else if s.action_tab == 3u8 { special_inspector(input, direct, mut v) }
+    else if s.action_tab == 4u8 { command_inspector(s, input, direct, mut v) }
+    else { shortcut_inspector(s, input, direct, mut v) }
+
+    // Any action string Knurl accepts can be typed here.
+    v.spacer("above-raw", .Fill, fixed(2.0))
+    hairline(mut v, "raw-line")
+    v.label_styled(if input == "" { "Config value" } else { "Config value for $input" }, v.style(faint()))
+    let target = input.clone()
+    v.field("raw-${s.inspector_rev}", "Not set", direct, ui.FieldSpec { style: entry_style(mut v, direct) }) { move value =>
+        Msg.SetControlActionRaw { input: target.clone(), action: move value }
+    }
+    if direct != "" {
+        let ok = if direct.starts_with("light:") { valid_light_action(direct, s.cfg.lights) } else { action_ok(direct) }
+        if !ok { v.label_styled("Knurl doesn't recognize this action.", v.style(type_style(12.0, WARN, ui.FACE_MEDIUM))) }
+    }
+}
+
+priv fn inspector_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
+    v.scroll("inspector", ui.Box {
+        w: fixed(INSPECTOR_W), h: .Fill, gap: 12.0, pad: ui.Insets { left: 16.0, top: top_pad(), right: 16.0, bottom: 20.0 },
+        style: v.style(ui.Style { bg: ink(0x131924) })
+    }) { mut v => inspector_contents(s, dev, mut v) }
+}

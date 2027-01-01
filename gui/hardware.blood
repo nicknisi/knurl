@@ -1,0 +1,94 @@
+namespace knurlgui
+
+priv fn setting_group(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.label_styled(name, v.style(strong()))
+        v.col("rows", ui.Box { style: plate(mut v, ui.Insets.xy(14.0, 4.0)) }) { mut v => body(mut v) }
+    }
+}
+
+priv fn setting_row(mut v: ui.View<Msg>, key: str, label: str, hint: str, last: bool, control: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: fixed(52.0), gap: 12.0, align: .Center }) { mut v =>
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            v.label_styled(label, v.style(strong()))
+            v.label_styled(hint, v.style(faint()))
+        }
+        control(mut v)
+    }
+    if !last { hairline(mut v, "$key-line") }
+}
+
+priv const BOOLS: [str; 3] = ["", "false", "true"]
+priv const ON_OFF: [str; 3] = ["Unchanged", "Off", "On"]
+
+priv struct Range { index: u64, min: f32, max: f32, step: f32 = 1.0, usual: f32, unit: str = "%" }
+
+priv fn set_range(index: u64, next: f32) -> Msg { Msg.Setting { index, value: "${std.f32.round(next).to_u64()}" } }
+
+priv fn range_row(s: Editor, mut v: ui.View<Msg>, key: str, label: str, hint: str, last: bool, width: f32, r: Range) {
+    let set: Option<u64> = try std.num.parse_u64(s.cfg.settings[r.index])
+    let value = if set is .Some(n) { n.to_f32() } else { r.usual }
+    let readout = if set is .Some(n) { if r.index == 2 && n == 0 { "Off" } else { "$n${r.unit}" } } else { "Unchanged" }
+    let index = r.index
+    setting_row(mut v, key, label, hint, last) { mut v =>
+        slider(mut v, "slider", label, value, ui.kit.SliderSpec { min: r.min, max: r.max, step: r.step, width }, Track { active: set.is_some() },
+            { next => set_range(index, next) }, { next => set_range(index, next) })
+        let tone = if set.is_some() { TEXT } else { FAINT }
+        v.text_box("value", readout, fixed(72.0), .Hug, v.style(ui.Style { text_align: .Some(.Right), ..type_style(12.5, tone, ui.FACE_MEDIUM) }))
+        if set.is_some() { icon_ghost(mut v, "reset", "Leave $label unchanged", "arrow.counterclockwise", .Setting { index, value: "" }) }
+        else { v.spacer("reset", fixed(26.0), fixed(26.0)) }
+    }
+}
+
+priv fn choice_row(s: Editor, mut v: ui.View<Msg>, key: str, label: str, hint: str, last: bool, index: u64, values: [str; 3], labels: [str; 3]) {
+    let at: Option<u64> = .None
+    for i in 0..values.len() { if s.cfg.settings[index] == values[i] { at = .Some(i) } }
+    setting_row(mut v, key, label, hint, last) { mut v =>
+        segments(mut v, "choice", fixed(226.0), labels, at) { i => Msg.Setting { index, value: values[i].clone() } }
+    }
+}
+
+priv fn feel_groups(s: Editor, mut v: ui.View<Msg>, sw: f32) {
+    setting_group(mut v, "feel", "Pointer and feel") { mut v =>
+        range_row(s, mut v, "dpi", "Pointer speed", "200 to 8000 DPI", false, sw, Range { index: 0, min: 200.0, max: 8000.0, step: 50.0, usual: 1000.0, unit: " DPI" })
+        range_row(s, mut v, "haptics", "Haptic strength", "0 turns it off", false, sw, Range { index: 2, min: 0.0, max: 100.0, usual: 60.0 })
+        range_row(s, mut v, "thumb-force", "Actions Ring force", "Light to firm", true, sw, Range { index: 8, min: 1.0, max: 100.0, usual: 60.0 })
+    }
+    setting_group(mut v, "direction", "Direction") { mut v =>
+        choice_row(s, mut v, "inv-wheel", "Reverse main wheel", "Flips up and down", false, 4, BOOLS, ON_OFF)
+        choice_row(s, mut v, "inv-thumb", "Reverse thumb wheel", "Flips left and right", true, 5, BOOLS, ON_OFF)
+    }
+}
+
+priv fn scroll_group(s: Editor, mut v: ui.View<Msg>, sw: f32) {
+    setting_group(mut v, "scrolling", "Scrolling") { mut v =>
+        choice_row(s, mut v, "smooth", "Smooth scrolling", "Moves by pixels, not lines", false, 9, BOOLS, ON_OFF)
+        range_row(s, mut v, "scroll-speed", "Scroll speed", "With smooth scrolling", false, sw, Range { index: 10, min: 1.0, max: 100.0, usual: 50.0 })
+        range_row(s, mut v, "thumb-speed", "Thumb wheel speed", "Side to side", false, sw, Range { index: 11, min: 1.0, max: 100.0, usual: 50.0 })
+        choice_row(s, mut v, "hires", "High resolution", "15 times finer steps", false, 6, BOOLS, ON_OFF)
+        choice_row(s, mut v, "wheel-mode", "Wheel mode", "Notched or free spinning", false, 3, ["", "ratchet", "free"], ["Unchanged", "Notched", "Free"])
+        range_row(s, mut v, "smartshift", "SmartShift", "Lower spins free sooner", false, sw, Range { index: 1, min: 1.0, max: 50.0, usual: 12.0, unit: "" })
+        range_row(s, mut v, "scroll-force", "Notch strength", "Soft to stiff", true, sw, Range { index: 7, min: 1.0, max: 100.0, usual: 75.0 })
+    }
+}
+
+priv fn hardware(s: Editor, mut v: ui.View<Msg>, w: f32) {
+    let wide = w >= 860.0
+    let col_w = if wide { (w - 20.0) * 0.5 } else { w }
+    let sw = std.num.max(110.0, std.num.min(240.0, col_w - 330.0))
+    v.col("hardware", ui.Box { gap: 16.0 }) { mut v =>
+        v.col("intro", ui.Box { gap: 3.0 }) { mut v =>
+            v.label_styled("Mouse settings", v.style(title()))
+            v.text("note", "These apply in every app. Anything left unchanged keeps the mouse's own setting.", v.style(muted()))
+        }
+        if wide {
+            v.row("columns", ui.Box { gap: 20.0, align: .Start }) { mut v =>
+                v.col("a", ui.Box { gap: 20.0 }) { mut v => feel_groups(s, mut v, sw) }
+                v.col("b", ui.Box { gap: 20.0 }) { mut v => scroll_group(s, mut v, sw) }
+            }
+        } else {
+            feel_groups(s, mut v, sw)
+            scroll_group(s, mut v, sw)
+        }
+    }
+}

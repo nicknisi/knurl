@@ -12,6 +12,9 @@ priv struct Light { host: str, serial: str, port: u64 = 9123 }
 @derive(std.Json)
 priv struct Reading { status: str, on: bool, brightness: u64, kelvin: u64 }
 
+priv const PERCENT: ui.kit.SliderSpec = ui.kit.SliderSpec { min: 1.0, max: 100.0, step: 1.0 }
+priv const KELVIN: ui.kit.SliderSpec = ui.kit.SliderSpec { min: 2900.0, max: 7000.0, step: 50.0 }
+
 priv struct Panel {
     target: str = "all"
     states: Map<str, Reading> = Map.new()
@@ -160,60 +163,91 @@ priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
     s.status = if failed { "Some lights unavailable. Try Refresh when connected." } else { "Lights updated" }
 }
 
-priv fn lights_view(s: Editor, mut v: ui.View<Msg>) {
+// The color a panel gives off, so its picture matches the room.
+priv fn glow(brightness: u64, kelvin: u64) -> ui.Color {
+    let t = ui.clamp01((kelvin.to_f32() - 2900.0) / 4100.0)
+    let hue = ui.Color.from_rgb(0xffb266, 1.0).mix_srgb(ui.Color.from_rgb(0xd6e7ff, 1.0), t)
+    ui.Color.from_rgb(RAISED, 1.0).mix_srgb(hue, 0.55 + 0.45 * ui.clamp01(brightness.to_f32() / 100.0))
+}
+
+priv fn level_row(mut v: ui.View<Msg>, name: str, kind: str, known: Option<u64>, width: f32, busy: bool) {
+    let warm = kind == "temperature"
+    let label = if warm { "Temperature" } else { "Brightness" }
+    let spec = if warm { KELVIN } else { PERCENT }
+    let value = known ?? (if warm { 4500 } else { 50 })
+    v.row(kind, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("label", label, fixed(84.0), .Hug, v.style(muted()))
+        slider(mut v, "slider", "$name $label", value.to_f32(), ui.kit.SliderSpec { width, ..spec }, Track { warm, active: known.is_some() && !busy },
+            { next: f32 => Msg.Level { name: name.clone(), kind: kind.clone(), value: std.f32.round(next).to_u64() } },
+            { next: f32 => Msg.Request { command: "$name:$kind:${std.f32.round(next).to_u64()}" } })
+        let readout = if known.is_none() { "" } else if warm { "$value K" } else { "$value%" }
+        v.text_box("value", readout, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..strong() }))
+    }
+}
+
+priv fn light_card(s: Editor, mut v: ui.View<Msg>, name: str, width: f32) {
     let p = s.panel
-    let target = p.target
-    let all = target == "all"
-    v.row("lamps", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.col("targets", ui.Box { w: fixed(182.0), ..panel(mut v) }) { mut v =>
-            v.label_styled("Key Lights", v.style(title()))
-            v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-                v.button_box("all", "All lights", .Fill, fixed(34.0), v.style(control(all)), .Target { name: "all" })
-                for name in s.cfg.lights.keys_view() {
-                    v.button_box("lamp-$name", name, .Fill, fixed(34.0), v.style(control(target == name)), .Target { name: name.clone() })
-                }
+    let all = name == "all"
+    let r = p.states.lookup(name)
+    let ok = r is .Some(x) && x.status == "ok"
+    let on = r is .Some(x) && ok && x.on
+    let draft = p.target == name
+    let brightness: Option<u64> = if draft && p.brightness != "" { try std.num.parse_u64(p.brightness) } else if r is .Some(x) && ok { .Some(x.brightness) } else { .None }
+    let kelvin: Option<u64> = if draft && p.kelvin != "" { try std.num.parse_u64(p.kelvin) } else if r is .Some(x) && ok { .Some(x.kelvin) } else { .None }
+    let note = if all { "Changes every light at once" } else if r is .Some(x) { if !ok { x.status.clone() } else if x.on { "On" } else { "Off" } } else { "Not checked yet" }
+    let busy = p.pending != ""
+    v.col("lamp-$name", ui.Box { w: fixed(width), gap: 14.0, style: plate(mut v, ui.Insets.all(16.0)) }) { mut v =>
+        v.row("head", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            if !all {
+                let face = if on { glow(brightness ?? 50, kelvin ?? 4500) } else { ui.Color.from_rgb(BASE, 1.0) }
+                v.rect("panel", ui.Box { w: fixed(64.0), h: fixed(40.0), style: v.style(ui.Style { bg: .Some(face), radius: 7.0, border_w: 2.0, border: ink(HOVER) }) })
+                v.decorative()
             }
-            v.button_box("discover", "Find lights", .Fill, fixed(34.0), v.style(control(false)), .Request { command: "discover" })
+            v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                v.label_styled(if all { "All lights" } else { name.clone() }, v.style(title()))
+                v.label_styled(note, v.style(if r.is_some() && !ok { type_style(12.0, WARN, ui.FACE_REGULAR) } else { muted() }))
+            }
+            if !all { ghost(mut v, "forget", "Forget", .Forget { name: name.clone() }) }
+            let state: Option<u64> = if all || !ok { .None } else if on { .Some(1) } else { .Some(0) }
+            segments(mut v, "power", fixed(104.0), ["Off", "On"], state) { i =>
+                Msg.Request { command: if i == 1 { "$name:on" } else { "$name:off" } }
+            }
         }
-        v.scroll("controls-${p.revision}", panel(mut v)) { mut v =>
-            if s.cfg.lights.is_empty() {
-                v.label_styled("No lights configured", v.style(title()))
-                v.text("help", "Connect your lights to the same network, choose Find lights and Save. No requests are made while idle.", v.style(muted()))
-            } else {
-                v.row("toolbar", line()) { mut v =>
-                    v.text_box("name", if all { "All lights" } else { target.clone() }, .Fill, .Hug, v.style(title()))
-                    button(mut v, "refresh", "Refresh", false, .Request { command: "all:status" })
-                    if !all { button(mut v, "remove", "Forget", false, .Forget) }
-                }
-                for name in s.cfg.lights.keys_view() {
-                    if all || target == name {
-                        let label = if p.states.lookup(name) is .Some(r) {
-                            if r.status == "ok" {
-                                let power = if r.on { "On" } else { "Off" }
-                                "$power    ${r.brightness}%    ${r.kelvin} K"
-                            } else { r.status.clone() }
-                        } else { "Not checked" }
-                        v.text("read-$name", "$name     $label", v.style(muted()))
-                    }
-                }
-                v.row("power", line()) { mut v =>
-                    v.text_box("label", "Power", fixed(130.0), .Hug, ui.StyleId.none())
-                    button(mut v, "on", "On", false, .Request { command: "$target:on" })
-                    button(mut v, "off", "Off", false, .Request { command: "$target:off" })
-                    button(mut v, "toggle", "Toggle", false, .Request { command: "$target:toggle" })
-                }
-                v.row("brightness", line()) { mut v =>
-                    v.text_box("label", "Brightness %", fixed(130.0), .Hug, ui.StyleId.none())
-                    v.field("amount", "Brightness", p.brightness, ui.FieldSpec { w: fixed(100.0) }) { move value => Msg.Brightness { value: move value } }
-                    button(mut v, "set", "Set brightness", false, .Request { command: "$target:brightness:${p.brightness}" })
-                }
-                v.row("temperature", line()) { mut v =>
-                    v.text_box("label", "Temperature K", fixed(130.0), .Hug, ui.StyleId.none())
-                    v.field("amount", "Temperature", p.kelvin, ui.FieldSpec { w: fixed(100.0) }) { move value => Msg.Kelvin { value: move value } }
-                    button(mut v, "set", "Set temperature", false, .Request { command: "$target:temperature:${p.kelvin}" })
-                }
-                v.text("hint", "1 to 100% brightness. 2900 K (warm) to 7000 K (cool). Changes apply immediately.", v.style(muted()))
+        let track = width - 32.0 - 84.0 - 64.0 - 24.0
+        level_row(mut v, name, "brightness", brightness, track, busy)
+        level_row(mut v, name, "temperature", kelvin, track, busy)
+    }
+}
+
+priv fn lights_view(s: Editor, mut v: ui.View<Msg>, w: f32) {
+    page_head(mut v, "Key Lights", "Changes reach your lights right away. Save only after adding or forgetting one.") { mut v =>
+        if s.cfg.lights.is_empty() { return }
+        button(mut v, "refresh", "Refresh", false, .Request { command: "all:status" })
+        button(mut v, "discover", "Find lights", false, .Request { command: "discover" })
+    }
+    if s.cfg.lights.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            empty_state(s, mut v, "No lights yet", "Connect your Elgato Key Lights to this network, then look for them. Knurl never contacts them while idle.")
+            v.spacer("gap", fixed(1.0), fixed(4.0))
+            button(mut v, "discover", "Find lights", true, .Request { command: "discover" })
+        }
+        return
+    }
+    let names: Vec<str> = []
+    if s.cfg.lights.len() > 1 { names.push("all") }
+    for name in s.cfg.lights.keys_view() { names.push(name.clone()) }
+    let inner = w - 48.0
+    let cols: u64 = if inner >= 820.0 { 2 } else { 1 }
+    let card = (inner - 16.0 * (cols - 1).to_f32()) / cols.to_f32()
+    v.scroll("lamps", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+        // "All lights" spans the page so the cards below stay in pairs.
+        let first: u64 = if names[0] == "all" { light_card(s, mut v, "all", inner); 1 } else { 0 }
+        let i = first
+        while i < names.len() {
+            v.row_at("pair", i, ui.Box { gap: 16.0, align: .Start }) { mut v =>
+                for j in i..std.num.min(i + cols, names.len()) { light_card(s, mut v, names[j], card) }
             }
+            i += cols
         }
     }
 }
