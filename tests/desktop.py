@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -16,6 +17,9 @@ def wait_for(expected):
         time.sleep(.05)
     raise AssertionError((expected, log.read_text() if log.exists() else None))
 
+
+glyph = re.search(r'd="([^"]+)"', Path("brand/menu.svg").read_text())[1]
+assert glyph in re.sub(r'"\n\s*"', "", Path("camera/menu.m").read_text()), "Copy brand/menu.svg into camera/menu.m"
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp).resolve()

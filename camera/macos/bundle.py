@@ -29,6 +29,7 @@ def metadata(bundle, identifier, executable):
         info["CMIOExtension"] = {"CMIOExtensionMachServiceName": group + ".extension"}
     else:
         info["LSUIElement"] = True
+        info["CFBundleIconFile"] = "knurl"
         info["NSCameraUsageDescription"] = "Send video from your chosen cameras to Knurl Camera during calls."
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     if not identity:
@@ -65,6 +66,8 @@ with tempfile.TemporaryDirectory(dir=dist) as tmp:
     for bundle in (app, system):
         (bundle / "Contents/MacOS").mkdir(parents=True)
     binaries = app / "Contents/MacOS"
+    (app / "Contents/Resources").mkdir()
+    shutil.copyfile(root / "brand/knurl.icns", app / "Contents/Resources/knurl.icns")
     shutil.copy2(root / "knurl-camera", binaries / "KnurlDesktop")
     for src, name in (("knurl", "knurl"), ("gui/knurlgui", "knurl-gui")):
         shutil.copy2(root / src, binaries / name)

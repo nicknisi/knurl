@@ -1,4 +1,9 @@
-# Knurl
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg">
+    <img src="brand/logo-light.svg" alt="Knurl" width="320">
+  </picture>
+</h1>
 
 A small peripheral manager for macOS and Linux, written in [Blood](https://blood-lang.org/). One background process handles the **Ulanzi AU05 Vibe Key** and **Logitech MX Master 4**. **Elgato Key Lights** work on demand over your local network, without Control Center. The native Blood editor, CLI, and background process share `$XDG_CONFIG_HOME/knurl/config.json` (default `~/.config/knurl/config.json`). No browser, cloud account or always-running light service.
 

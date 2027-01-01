@@ -7,6 +7,7 @@ mkdir -p "$root/DEBIAN" "$root/usr/lib/knurl" "$root/usr/bin"
 cp -R "$stage/lib" "$stage"/knurl "$stage"/knurl-* "$root/usr/lib/knurl/"
 for tool in knurl knurl-gui; do ln -s "../lib/knurl/$tool" "$root/usr/bin/$tool"; done
 install -Dm644 "$stage/knurl.desktop" "$root/usr/share/applications/knurl.desktop"
+install -Dm644 "$stage/knurl.svg" "$root/usr/share/icons/hicolor/scalable/apps/knurl.svg"
 install -Dm644 "$stage/camera/README.md" "$root/usr/share/doc/knurl/camera/README.md"
 install -Dm644 "$stage/example.json" "$root/usr/share/knurl/example.json"
 cp "$stage/README.md" "$root/usr/share/doc/knurl/"
@@ -28,3 +29,4 @@ dpkg-deb --extract "$out" "$root/test"
 "$root/test/usr/bin/knurl" check "$root/test/usr/share/knurl/example.json"
 "$root/test/usr/bin/knurl" camera list | jq -e 'type == "array"' >/dev/null
 test -x "$root/test/usr/lib/knurl/knurl-tray"
+test -f "$root/test/usr/share/icons/hicolor/scalable/apps/knurl.svg"

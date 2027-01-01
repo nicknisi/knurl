@@ -48,6 +48,7 @@ tray:
 install-tray: install tray
 	install -m 755 knurl-tray "$(BIN)/knurl-tray"
 	install -Dm 644 packaging/knurl.desktop "$(DESTDIR)$(PREFIX)/share/applications/knurl.desktop"
+	install -Dm 644 brand/icon.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/knurl.svg"
 
 install: all
 	install -d "$(BIN)"
