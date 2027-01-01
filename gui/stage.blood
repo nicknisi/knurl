@@ -1,0 +1,194 @@
+namespace knurlgui
+
+// The device picture with a callout for each control. Positions are in the artwork's own units and scale with it.
+priv const LABEL_W: f32 = 132.0
+priv const LABEL_H: f32 = 44.0
+priv const LABEL_GAP: f32 = 16.0
+
+@derive(Copy)
+priv struct Mark { x: f32, y: f32, w: f32, h: f32, r: f32 }
+priv struct Callout { key: str, label: str, inputs: Vec<str>, y: f32, ax: f32, ay: f32, mark: Mark }
+// `inset` lets the labels sit over the empty margins of a narrow device.
+priv struct Stage { art: u64, w: f32, h: f32, inset: f32, left: Vec<Callout>, right: Vec<Callout> }
+
+priv fn mx4_stage() -> Stage {
+    let wheel = Mark { x: 110.5, y: 89.0, w: 17.0, h: 52.0, r: 5.0 }
+    Stage {
+        art: ART_MX4, w: 216.0, h: 436.0, inset: 0.0,
+        left: [
+            Callout { key: "gesture", label: "Gesture button", inputs: ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"], y: 92.0, ax: 56.0, ay: 142.0, mark: Mark { x: 56.0, y: 132.0, w: 11.0, h: 24.0, r: 4.0 } },
+            Callout { key: "thumb", label: "Thumb wheel", inputs: ["thumbleft", "thumbright"], y: 148.0, ax: 66.0, ay: 164.0, mark: Mark { x: 65.5, y: 161.5, w: 16.0, h: 50.0, r: 5.0 } },
+            Callout { key: "forward", label: "Forward", inputs: ["forward"], y: 204.0, ax: 53.0, ay: 176.0, mark: Mark { x: 53.5, y: 164.0, w: 10.5, h: 24.0, r: 4.0 } },
+            Callout { key: "back", label: "Back", inputs: ["back"], y: 260.0, ax: 53.0, ay: 203.0, mark: Mark { x: 53.0, y: 191.0, w: 10.5, h: 24.0, r: 4.0 } },
+            Callout { key: "actions", label: "Actions Ring", inputs: ["actions"], y: 316.0, ax: 42.0, ay: 272.0, mark: Mark { x: 40.0, y: 251.0, w: 26.0, h: 26.0, r: 13.0 } },
+        ],
+        right: [
+            Callout { key: "wheel", label: "Main wheel", inputs: ["wheelup", "wheeldown"], y: 92.0, ax: 128.0, ay: 102.0, mark: wheel },
+            Callout { key: "middle", label: "Middle click", inputs: ["middle"], y: 148.0, ax: 128.0, ay: 128.0, mark: wheel },
+            Callout { key: "shift", label: "Wheel mode", inputs: ["shift"], y: 204.0, ax: 127.0, ay: 189.0, mark: Mark { x: 111.5, y: 177.0, w: 15.0, h: 24.0, r: 4.0 } },
+        ]
+    }
+}
+
+priv fn au05_stage() -> Stage {
+    Stage {
+        art: ART_AU05, w: 216.0, h: 380.0, inset: 34.0,
+        left: [
+            Callout { key: "voice", label: "Voice", inputs: ["voice"], y: 197.0, ax: 75.0, ay: 197.0, mark: Mark { x: 75.0, y: 169.5, w: 66.0, h: 55.0, r: 6.0 } },
+            Callout { key: "enter", label: "Confirm", inputs: ["enter"], y: 256.5, ax: 75.0, ay: 256.5, mark: Mark { x: 75.0, y: 229.0, w: 66.0, h: 55.0, r: 6.0 } },
+            Callout { key: "cancel", label: "Cancel", inputs: ["ctrl+c"], y: 316.0, ax: 75.0, ay: 316.0, mark: Mark { x: 75.0, y: 288.5, w: 66.0, h: 55.0, r: 6.0 } },
+        ],
+        right: [
+            Callout { key: "knob-press", label: "Knob press", inputs: ["ctrl+rightbracket"], y: 84.0, ax: 120.0, ay: 106.0, mark: Mark { x: 91.0, y: 101.0, w: 34.0, h: 34.0, r: 17.0 } },
+            Callout { key: "knob-turn", label: "Knob turn", inputs: ["wheelup", "wheeldown"], y: 144.0, ax: 143.0, ay: 126.0, mark: Mark { x: 72.0, y: 82.0, w: 72.0, h: 72.0, r: 36.0 } },
+        ]
+    }
+}
+
+priv fn stage_width(st: Stage, k: f32) -> f32 { 2.0 * (LABEL_W + LABEL_GAP) + (st.w - 2.0 * st.inset) * k }
+
+// Fill the space we have without letting the labels collide or the artwork blur.
+priv fn stage_scale(st: Stage, w: f32, h: f32) -> f32 {
+    let across = (w - 2.0 * (LABEL_W + LABEL_GAP)) / (st.w - 2.0 * st.inset)
+    std.num.max(0.9, std.num.min(1.7, std.num.min(across, h / st.h)))
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn outline(mut c: ui.canvas.Ctx, m: Mark, ox: f32, k: f32, st: ui.canvas.StrokeStyle) {
+    let (x0, y0, x1, y1, r) = (ox + m.x * k, m.y * k, ox + (m.x + m.w) * k, (m.y + m.h) * k, m.r * k)
+    let q: f32 = 1.5708
+    if x1 - x0 > 2.0 * r + 0.5 {
+        c.line(pt(x0 + r, y0), pt(x1 - r, y0), st)
+        c.line(pt(x0 + r, y1), pt(x1 - r, y1), st)
+    }
+    if y1 - y0 > 2.0 * r + 0.5 {
+        c.line(pt(x0, y0 + r), pt(x0, y1 - r), st)
+        c.line(pt(x1, y0 + r), pt(x1, y1 - r), st)
+    }
+    c.arc(pt(x0 + r, y0 + r), r, 2.0 * q, 3.0 * q, st)
+    c.arc(pt(x1 - r, y0 + r), r, 3.0 * q, 4.0 * q, st)
+    c.arc(pt(x1 - r, y1 - r), r, 0.0, q, st)
+    c.arc(pt(x0 + r, y1 - r), r, q, 2.0 * q, st)
+}
+
+priv fn leader(mut c: ui.canvas.Ctx, co: Callout, from: f32, bend: f32, ox: f32, k: f32, on: bool, state: u8) {
+    let color = ui.Color.from_rgb(if on { TUSK } else if state == 0u8 { 0x4a586d } else { FAINT }, 1.0)
+    let st = ui.canvas.StrokeStyle { width: if on { 1.75 } else { 1.0 }, ink: color, caps: ui.CAP_ROUND }
+    let end = pt(ox + co.ax * k, co.ay * k)
+    c.line(pt(from, co.y * k), pt(bend, co.y * k), st)
+    c.line(pt(bend, co.y * k), end, st)
+    if !on { c.ring(end, 1.25, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 2.5, ink: color }) }
+}
+
+priv fn paint_stage(mut c: ui.canvas.Ctx, st: Stage, dev: Device, selected: str, k: f32) {
+    let ox = LABEL_W + LABEL_GAP - st.inset * k
+    let w = stage_width(st, k)
+    let glow = ui.canvas.StrokeStyle { width: 6.0, ink: ui.Color.from_rgb(TUSK, 0.22), caps: ui.CAP_ROUND }
+    let halo = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(TUSK, 1.0), caps: ui.CAP_ROUND }
+    for co in st.left {
+        leader(mut c, co, LABEL_W + 3.0, LABEL_W + LABEL_GAP, ox, k, co.inputs.contains(selected), group_state(dev, co.inputs))
+    }
+    for co in st.right {
+        leader(mut c, co, w - LABEL_W - 3.0, w - LABEL_W - LABEL_GAP, ox, k, co.inputs.contains(selected), group_state(dev, co.inputs))
+    }
+    for side in [st.left.view_of(), st.right.view_of()] {
+        for co in side {
+            if co.inputs.contains(selected) {
+                outline(mut c, co.mark, ox, k, glow)
+                outline(mut c, co.mark, ox, k, halo)
+            }
+        }
+    }
+}
+
+// Click hit-testing inside the 216 x 436 MX Master 4 render (local x = svg x).
+priv fn hit_mx4(lx: f32, ly: f32, current: str) -> Option<str> {
+    if lx >= 104.0 && lx <= 134.0 && ly >= 82.0 && ly <= 148.0 {
+        if current == "middle" { return .Some("wheelup") }
+        return .Some("middle")
+    }
+    if lx >= 106.0 && lx <= 132.0 && ly >= 172.0 && ly <= 206.0 { return .Some("shift") }
+    if lx >= 50.0 && lx <= 72.0 && ly >= 128.0 && ly <= 160.0 { return .Some("gesture") }
+    if lx >= 64.0 && lx <= 84.0 && ly >= 160.0 && ly <= 216.0 { return .Some("thumbleft") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 162.0 && ly <= 190.0 { return .Some("forward") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 191.0 && ly <= 220.0 { return .Some("back") }
+    if lx >= 22.0 && lx <= 78.0 && ly >= 226.0 && ly <= 354.0 { return .Some("actions") }
+    .None
+}
+
+// Click hit-testing inside the 216 x 380 Ulanzi AU05 render (local x = svg x).
+priv fn hit_au05(lx: f32, ly: f32, current: str) -> Option<str> {
+    let dx = lx - 108.0
+    let dy = ly - 118.0
+    let d2 = dx * dx + dy * dy
+    if d2 <= 324.0 { return .Some("ctrl+rightbracket") }
+    if d2 <= 1444.0 {
+        if current == "wheelup" { return .Some("wheeldown") }
+        return .Some("wheelup")
+    }
+    if lx >= 72.0 && lx <= 144.0 {
+        if ly >= 168.0 && ly <= 226.0 { return .Some("voice") }
+        if ly >= 227.0 && ly <= 286.0 { return .Some("enter") }
+        if ly >= 287.0 && ly <= 346.0 { return .Some("ctrl+c") }
+    }
+    .None
+}
+
+priv fn callout(mut v: ui.View<Msg>, co: Callout, dev: Device, selected: str, left: bool) {
+    let on = co.inputs.contains(selected)
+    let (summary, state) = group_summary(dev, co.inputs, co.key)
+    let target = if on { selected.clone() } else { co.inputs[0].clone() }
+    let align: ui.TextAlign = if left { .Right } else { .Left }
+    v.stack(co.key, ui.Box { w: fixed(LABEL_W), h: fixed(LABEL_H) }) { mut v =>
+        let bed = v.style(ui.Style { bg: if on { ink(TUSK_BED) } else { clear() }, hover_bg: ink(if on { TUSK_BED } else { RAISED }), pressed_bg: ink(RAISED), radius: 8.0 })
+        v.button_box("action", "", .Fill, .Fill, bed, .SelectControl { input: target })
+        v.describe_label("${co.label}, $summary")
+        v.col("words", ui.Box { h: .Fill, gap: 1.0, justify: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.decorative()
+            let tone = if on { TUSK } else if state == 0u8 { FAINT } else if state == 1u8 { INHERITED } else { SOFT }
+            v.text_box("name", co.label, .Fill, fixed(18.0), v.style(ui.Style { text_align: .Some(align), ..strong() }))
+            v.text_box("value", summary, .Fill, fixed(16.0), v.style(ui.Style { text_align: .Some(align), ..type_style(12.0, tone, ui.FACE_REGULAR) }))
+        }
+    }
+}
+
+priv fn rail(mut v: ui.View<Msg>, key: str, side: Vec<Callout>, dev: Device, selected: str, left: bool, k: f32) {
+    let step = if side.len() > 1 { (side[1].y - side[0].y) * k - LABEL_H } else { 0.0 }
+    let top = side[0].y * k - LABEL_H * 0.5
+    v.col(key, ui.Box { w: fixed(LABEL_W), h: .Fill, gap: step, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for co in side { callout(mut v, co, dev, selected, left) }
+    }
+}
+
+priv fn device_stage(s: Editor, dev: Device, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let mx = s.device == 1
+    let st = if mx { mx4_stage() } else { au05_stage() }
+    let k = stage_scale(st, w, h)
+    let sel = active_input(s)
+    let size = ui.Size { w: stage_width(st, k), h: st.h * k }
+    v.stack("stage", ui.Box { w: fixed(size.w), h: fixed(size.h) }) { mut v =>
+        v.row("art", ui.Box { h: .Fill, pad: ui.Insets { left: LABEL_W + LABEL_GAP - st.inset * k, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            artwork(s, mut v, "device", st.art, st.w * k, size.h, 1.0)
+        }
+        let (dev_copy, sel_copy, st_copy) = (dev.clone(), sel.clone(), if mx { mx4_stage() } else { au05_stage() })
+        v.canvas_static("lines", size) { mut c => paint_stage(mut c, st_copy, dev_copy, sel_copy, k) }
+        v.row("rails", ui.Box.fill()) { mut v =>
+            rail(mut v, "left", st.left, dev, sel, true, k)
+            v.spacer("gap-l", fixed(LABEL_GAP), .Fill)
+            v.rect("hit", ui.Box { w: fixed((st.w - 2.0 * st.inset) * k), h: .Fill })
+            let current = sel.clone()
+            let inset = st.inset
+            v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+                if ev.kind is .Down { button: .Left, .. } {
+                    let (x, y) = (ev.x / k + inset, ev.y / k)
+                    let found = if mx { hit_mx4(x, y, current) } else { hit_au05(x, y, current) }
+                    if found is .Some(target) { return .Send(.SelectControl { input: target }) }
+                }
+                .Pass
+            }
+            v.spacer("gap-r", fixed(LABEL_GAP), .Fill)
+            rail(mut v, "right", st.right, dev, sel, false, k)
+        }
+    }
+}

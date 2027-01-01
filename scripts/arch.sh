@@ -19,4 +19,5 @@ bsdtar xf ./*.pkg.tar.zst -C test
 test/usr/bin/knurl check test/usr/share/knurl/example.json
 test "$(test/usr/bin/knurl camera list)" = '[]'
 test -x test/usr/lib/knurl/knurl-tray
+test -f test/usr/share/icons/hicolor/scalable/apps/knurl.svg
 cp ./*.pkg.tar.zst PKGBUILD SRCINFO "$out/"

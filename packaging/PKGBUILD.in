@@ -23,6 +23,7 @@ package() {
     cp -R lib "$pkgdir/usr/lib/knurl/"
     for tool in knurl knurl-gui; do ln -s "../lib/knurl/$tool" "$pkgdir/usr/bin/$tool"; done
     install -Dm644 knurl.desktop "$pkgdir/usr/share/applications/knurl.desktop"
+    install -Dm644 knurl.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/knurl.svg"
     install -Dm644 camera/README.md "$pkgdir/usr/share/doc/knurl/camera/README.md"
     install -Dm644 example.json "$pkgdir/usr/share/knurl/example.json"
     cp README.md "$pkgdir/usr/share/doc/knurl/"

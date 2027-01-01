@@ -128,8 +128,10 @@ int main(int argc, char **argv) {
     login = add("Start at Login", G_CALLBACK(command));
     add("Quit Knurl", G_CALLBACK(quit));
     gtk_widget_show_all(menu);
+    // An unpacked archive has no themed icon.
+    const char *icon = gtk_icon_theme_has_icon(gtk_icon_theme_get_default(), "knurl") ? "knurl" : "preferences-system";
     AppIndicator *indicator = g_object_new(APP_INDICATOR_TYPE, "id", "knurl",
-        "category", "Hardware", "icon-name", "preferences-system", NULL);
+        "category", "Hardware", "icon-name", icon, NULL);
     app_indicator_set_title(indicator, "Knurl");
     app_indicator_set_menu(indicator, GTK_MENU(menu));
     app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);

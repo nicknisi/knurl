@@ -19,6 +19,7 @@ cp camera/README.md "$tmp/stage/camera/"
 case "$(uname -s)/$(uname -m)" in
     Darwin/arm64)
         target=darwin-arm64
+        cp brand/knurl.icns "$tmp/stage/" # Homebrew adds it to the app it builds.
         for binary in "$tmp/stage/knurl" "$tmp/stage/knurl-gui" "$tmp/stage/knurl-camera"; do
             codesign --force --sign - "$binary"
             codesign --verify --strict "$binary"
@@ -29,6 +30,7 @@ case "$(uname -s)/$(uname -m)" in
         if [ "$target" = linux-aarch64 ]; then target=linux-arm64; fi
         install -m 755 knurl-tray "$tmp/stage/knurl-tray"
         cp packaging/knurl.desktop "$tmp/stage/"
+        cp brand/icon.svg "$tmp/stage/knurl.svg"
         mkdir "$tmp/stage/lib"
         cp /usr/local/lib/libwgpu_native.so "$tmp/stage/lib/"
         cp "$(dirname "$(command -v blood)")/LICENSE.wgpu-native" "$tmp/stage/lib/"

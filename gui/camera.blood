@@ -5,43 +5,79 @@ priv fn has_camera(sources: Vec<Camera>, id: str) -> bool {
     false
 }
 
-priv fn camera_view(s: Editor, mut v: ui.View<Msg>) {
+priv fn camera_row(mut v: ui.View<Msg>, key: str, rank: Option<u64>, item: Camera, note: str, live: bool, tools: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: fixed(52.0), gap: 12.0, align: .Center }) { mut v =>
+        if rank is .Some(n) { v.text_box("rank", "$n", fixed(16.0), .Hug, v.style(type_style(13.0, FAINT, ui.FACE_MEDIUM))) }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            v.label_styled(item.name, v.style(strong()))
+            v.label_styled(note, v.style(if live { type_style(11.5, SOFT, ui.FACE_REGULAR) } else { faint() }))
+        }
+        tools(mut v)
+    }
+}
+
+priv fn priority_group(s: Editor, mut v: ui.View<Msg>) {
     let chosen = s.cfg.camera.sources
-    v.scroll("camera-sources", panel(mut v)) { mut v =>
-        v.row("head", line()) { mut v =>
-            v.text_box("title", "Knurl Camera", .Fill, .Hug, v.style(title()))
-            if !chosen.is_empty() {
-                button(mut v, "enable", if s.cfg.camera.enabled { "Disable camera" } else { "Enable camera" }, s.cfg.camera.enabled, .ToggleCamera)
-            }
-            button(mut v, "scan", "Refresh cameras", false, .ShowCameras)
-        }
-        v.text("description", "First available wins. Knurl switches back when a preferred camera reconnects and shows black if none are available.", v.style(muted()))
-        v.label_styled("Priority", v.style(title()))
-        if chosen.is_empty() { v.text("empty", "No approved sources. Add a camera below.", v.style(muted())) }
+    setting_group(mut v, "priority", "Use the first one available") { mut v =>
+        if chosen.is_empty() { v.text("none", "No cameras chosen yet. Add one from the list of connected cameras.", v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0), ..muted() })) }
         for i in 0..chosen.len() {
-            let item = chosen[i]
-            let state = if !s.scanned { "Not checked" } else if has_camera(s.inventory, item.id) { "Connected" } else { "Not detected" }
-            v.row("approved-$i", line()) { mut v =>
-                v.text_box("name", "${i + 1}.  ${item.name}", .Fill, .Hug, ui.StyleId.none())
-                v.label_styled(state, v.style(muted()))
-                if i > 0 { button(mut v, "up", "Move up", false, .RaiseCamera { index: i }) }
-                button(mut v, "drop", "Remove", false, .DropCamera { index: i })
+            let live = has_camera(s.inventory, chosen[i].id)
+            let note = if !s.scanned { "Not checked yet" } else if live { "Connected" } else { "Not connected" }
+            if i > 0 { hairline(mut v, "line-$i") }
+            camera_row(mut v, "chosen-$i", .Some(i + 1), chosen[i], note, live) { mut v =>
+                if i > 0 { icon_ghost(mut v, "up", "Move ${chosen[i].name} up", "arrow.up", .RaiseCamera { index: i }) }
+                if i + 1 < chosen.len() { icon_ghost(mut v, "down", "Move ${chosen[i].name} down", "arrow.down", .RaiseCamera { index: i + 1 }) }
+                icon_ghost(mut v, "drop", "Remove ${chosen[i].name}", "xmark", .DropCamera { index: i })
             }
         }
-        v.label_styled("Available cameras", v.style(title()))
+    }
+}
+
+priv fn available_group(s: Editor, mut v: ui.View<Msg>) {
+    let chosen = s.cfg.camera.sources
+    setting_group(mut v, "available", "Connected cameras") { mut v =>
+        let shown: u64 = 0
         for i in 0..s.inventory.len() {
             let item = s.inventory[i]
             if has_camera(chosen, item.id) { continue }
-            v.row("available-$i", line()) { mut v =>
-                v.text_box("name", item.name, .Fill, .Hug, ui.StyleId.none())
-                v.label_styled(item.id[std.num.max(item.id.len(), 12) - 12..], v.style(muted()))
+            if shown > 0 { hairline(mut v, "line-$i") }
+            shown += 1
+            camera_row(mut v, "found-$i", .None, item, item.id[std.num.max(item.id.len(), 12) - 12..], false) { mut v =>
                 if chosen.len() < 8 { button(mut v, "add", "Add", false, .AddCamera { item: item.clone() }) }
             }
         }
-        let setup = if std.os.macos() { "Use Set Up Camera in the Knurl menu to approve the camera extension." }
-            else { "Requires a v4l2loopback device named Knurl Camera." }
-        v.text("setup", setup, v.style(muted()))
-        let state = if s.cfg.camera.enabled { "Enabled" } else { "Off" }
-        v.text("help", "$state. Save to apply. While Knurl is running, only apps using Knurl Camera can start video from the sources above.", v.style(muted()))
+        if shown == 0 {
+            let why = if !s.scanned { "Choose Refresh to look for cameras." } else if s.inventory.is_empty() { "No cameras found." } else { "Every connected camera is already on your list." }
+            v.text("none", why, v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0), ..muted() }))
+        }
+    }
+}
+
+priv fn camera_view(s: Editor, mut v: ui.View<Msg>, w: f32) {
+    let chosen = s.cfg.camera.sources
+    let on = s.cfg.camera.enabled
+    page_head(mut v, "Knurl Camera", "One camera for your calls that follows whichever real camera is plugged in.") { mut v =>
+        button(mut v, "scan", "Refresh", false, .ShowCameras)
+        if !chosen.is_empty() {
+            segments(mut v, "enable", fixed(104.0), ["Off", "On"], .Some(if on { 1 } else { 0 })) { i =>
+                if (i == 1) == on { Msg.Idle } else { Msg.ToggleCamera }
+            }
+        }
+    }
+    let wide = w >= 868.0
+    v.scroll("camera", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+        if wide {
+            v.row("columns", ui.Box { gap: 20.0, align: .Start }) { mut v =>
+                v.col("a", ui.Box {}) { mut v => priority_group(s, mut v) }
+                v.col("b", ui.Box {}) { mut v => available_group(s, mut v) }
+            }
+        } else {
+            priority_group(s, mut v)
+            available_group(s, mut v)
+        }
+        let setup = if std.os.macos() { "First time? Choose Set Up Camera Extension in the Knurl menu." }
+            else { "Needs a v4l2loopback device named Knurl Camera." }
+        v.text("setup", "$setup Knurl switches back when a camera higher on the list returns, and shows black when none are connected.", v.style(muted()))
+        v.text("scope", "While Knurl is running, only apps that use Knurl Camera can start video from these cameras.", v.style(faint()))
     }
 }

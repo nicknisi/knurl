@@ -9,13 +9,12 @@ make gui
 
 **Entry point:** `knurlgui [PATH]` (`knurl-gui` after install). The first argument is the JSON file, not a directory. Without it, the editor uses `$XDG_CONFIG_HOME/knurl/config.json` or `$HOME/.config/knurl/config.json`. No running daemon is required. Validation is local; `exec:` actions are never run. Build from the repo root with `make gui` to include the shared worker and companion CLI.
 
-- **Lights** uses the companion `knurl` executable next to the installed editor (or in the project root when developing). **Find lights** adds discovered Elgato panels to your draft. Save first, then **Refresh** to read their current state. Select one or all and use the power and level controls. These commands act immediately, independent of Save. See [Key Lights](../README.md#elgato-key-lights) for network requirements.
-
-- **Camera** lists physical sources without opening a capture session. **Add**, **Move up**, and **Remove** edit the saved priority order. Refreshing the list doesn't remove offline cameras. Choose **Enable camera** and save to let a running manager handle the bridge. Disable it to stop the bridge without forgetting your sources. Removing the last source also disables it. See [Knurl Camera](../camera/README.md) for one-time setup.
-
-- Choose AU05 or MX Master 4 to map controls visually on the device diagram. Click any button, wheel, or gesture direction, then record a keyboard shortcut or choose a preset, mouse action, light action, or command. App overrides inherit unmapped controls from Defaults. Enter the app ID, not a display label.
-- Hardware & Sensitivity sliders live right below the MX Master 4 diagram and apply across apps. Selecting **Keep** omits a setting; **Off** explicitly writes `false`.
-- Tab / Shift-Tab move focus. Enter or Space activates buttons. Cmd-Enter validates, Cmd-S saves (Ctrl outside macOS).
+- **AU05 Vibe Key** and **MX Master 4** show the device. Click a control on the picture or its label, then record a shortcut or choose a preset, mouse action, light action, system action or program in the panel on the right. **Config value** accepts any action Knurl supports.
+- The tabs above the picture choose what you're editing. **All apps** is the default mapping. An app tab only stores what differs, and values shown in blue come from All apps. **Add app** needs the app ID, not its display name.
+- **Mouse settings** apply in every app. **Unchanged** omits the setting so the mouse keeps its own; **Off** explicitly writes `false`. Use the arrow next to a slider to leave it unchanged again.
+- **Key Lights** uses the companion `knurl` executable next to the installed editor (or in the project root when developing). **Find lights** adds discovered Elgato panels to your draft. Save first, then **Refresh** to read their current state. Power, brightness and temperature act immediately, independent of Save. See [Key Lights](../README.md#elgato-key-lights) for network requirements.
+- **Camera** lists physical sources without opening a capture session. Add cameras, then use the arrows to set their order. Refreshing the list doesn't remove offline cameras. Choose **On** and save to let a running manager handle the bridge. **Off** stops the bridge without forgetting your sources. Removing the last source also turns it off. See [Knurl Camera](../camera/README.md) for one-time setup.
+- Tab / Shift-Tab move focus. Enter or Space activates buttons. Arrow keys move sliders. Cmd-S saves and Cmd-Enter checks the config without saving (Ctrl outside macOS).
 - Only Save writes. Closing discards unsaved edits. Missing files start empty. The editor checks for external changes before atomic replacement (private file mode). Reopen to load external edits.
 - Use the device-keyed format, e.g. `{"au05":{"keys":{"voice":"fn"}},"mx4":{"dpi":1600}}`. The editor follows existing dotfile symlinks and shows the resolved path. Invalid files, unsupported settings, dangling links and old flat profiles open read-only.
 
@@ -37,3 +36,7 @@ echo "$digest  $archive" | sha256sum -c - && unzip "$archive" 'include/*' 'lib/*
 ```
 
 If your distribution doesn't provide these files, an administrator can install `wgpu/include/webgpu/*.h` in `/usr/local/include/webgpu/` and `wgpu/lib/libwgpu_native.so` in `/usr/local/lib/`, then run `ldconfig`. Don't overwrite a different system version. `ldd gui/knurlgui` should resolve `libwgpu_native.so`. The graphics driver may reserve significant memory while the editor is open. Close the window after saving; Knurl runs independently.
+
+## Artwork
+
+Colors and controls live in `theme.blood`. Device pictures and icons are SVGs in `assets/`, and the logo is in [`../brand`](../brand). After editing any of them, run `python3 gui/assets/build.py` (needs Pillow and `rsvg-convert`) to rebuild `assets.c`. Run `brand/build.sh` on macOS to rebuild the app icon.

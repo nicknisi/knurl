@@ -4,7 +4,7 @@ Experimental 1280×720 video bridge. Select **Knurl Camera** in your call app, n
 
 ## Choose your cameras
 
-Open **Camera Sources** from the menu or **Camera** in `knurl-gui`. Refresh and add the desk camera first. Only add the laptop camera if you want automatic fallback to it during a call. Choose **Enable camera** and **Save**. Existing lists stay disabled until you opt in. The CLI equivalent is:
+Open **Camera Sources** from the menu or **Camera** in `knurl-gui`. Refresh and add the desk camera first. Only add the laptop camera if you want automatic fallback to it during a call. Choose **On** and **Save**. Existing lists stay disabled until you opt in. The CLI equivalent is:
 
 ```sh
 knurl camera list
