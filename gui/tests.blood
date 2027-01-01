@@ -9,13 +9,18 @@ test "camera priority persists without dropping offline devices or input binding
         update(mut s, .AddCamera { item: Camera { id: "mac:01", name: "Laptop" } })
         update(mut s, .AddCamera { item: Camera { id: "usb:02", name: "Desk" } })
         update(mut s, .RaiseCamera { index: 1 })
+        assert !s.cfg.camera.enabled
+        update(mut s, .ToggleCamera)
         update(mut s, .Save)
         let again = start(path)
         assert !again.locked && again.cfg.camera.sources[0].name == "Desk"
+        assert again.cfg.camera.enabled
         assert again.cfg.devices[0].profiles[0].rows[0].action == "fn"
         update(mut again, .DropCamera { index: 0 })
         update(mut again, .Save)
         assert start(path).cfg.camera.sources[0].name == "Laptop"
+        update(mut again, .DropCamera { index: 0 })
+        assert !again.cfg.camera.enabled
     }
 }
 

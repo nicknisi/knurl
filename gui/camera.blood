@@ -10,6 +10,9 @@ priv fn camera_view(s: Editor, mut v: ui.View<Msg>) {
     v.scroll("camera-sources", panel(mut v)) { mut v =>
         v.row("head", line()) { mut v =>
             v.text_box("title", "Knurl Camera", .Fill, .Hug, v.style(title()))
+            if !chosen.is_empty() {
+                button(mut v, "enable", if s.cfg.camera.enabled { "Disable camera" } else { "Enable camera" }, s.cfg.camera.enabled, .ToggleCamera)
+            }
             button(mut v, "scan", "Refresh cameras", false, .ShowCameras)
         }
         v.text("description", "First available wins. Knurl switches back when a preferred camera reconnects and shows black if none are available.", v.style(muted()))
@@ -35,9 +38,10 @@ priv fn camera_view(s: Editor, mut v: ui.View<Msg>) {
                 if chosen.len() < 8 { button(mut v, "add", "Add", false, .AddCamera { item: item.clone() }) }
             }
         }
-        let setup = if std.os.macos() { "Requires the signed Knurl Camera.app and extension approval." }
+        let setup = if std.os.macos() { "Use Set Up Camera in the Knurl menu to approve the camera extension." }
             else { "Requires a v4l2loopback device named Knurl Camera." }
         v.text("setup", setup, v.style(muted()))
-        v.text("help", "Save, then run knurl camera run and select Knurl Camera in your meeting app. Refresh never starts capture.", v.style(muted()))
+        let state = if s.cfg.camera.enabled { "Enabled" } else { "Off" }
+        v.text("help", "$state. Save to apply. While Knurl is running, only apps using Knurl Camera can start video from the sources above.", v.style(muted()))
     }
 }

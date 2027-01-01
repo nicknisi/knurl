@@ -39,19 +39,26 @@ priv fn candidates(priority: Vec<Camera>, live: Vec<Camera>) -> Vec<Camera> {
     result
 }
 
-priv fn load(path: str) -> Vec<Camera> needs { std.sys.Fs } {
+priv fn load(path: str, managed: bool) -> Vec<Camera> needs { std.sys.Fs } {
     let raw = std.sys.Fs.read_text(path) ?? ""
     let decoded: Option<Profile> = try std.json.decode<Profile>(raw)
     let .Some(cfg) = decoded else { return [] }
-    if camera_problem(cfg.camera) != "" { return [] }
+    if (managed && !cfg.camera.enabled) || camera_problem(cfg.camera) != "" { return [] }
     cfg.camera.sources.clone()
 }
 
-priv fn bridge(path: str) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
+priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
     let current = ""
     let retry = Map.new<str, u64>()
     let refresh: u64 = 0
+    let published = ""
+    let label = ""
     loop {
+        if desktop && published != (if current == "" { "idle" } else { current.clone() }) {
+            published = if current == "" { "idle" } else { current.clone() }
+            let state = if current == "" { "ready" } else { label.clone() }
+            std.sys.Stdio.write_out("Camera: $state\n") catch { std.sys.IoError { .. } => { return 1 } }
+        }
         // tick services video and events for at most 500ms. It never opens a source.
         let demand = Video.tick()
         if demand < 0 { return if demand == -1 { 0 } else { 1 } }
@@ -70,7 +77,7 @@ priv fn bridge(path: str) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
         }
         if now < refresh { continue }
         refresh = now + 1000000000
-        let allowed = load(path)
+        let allowed = load(path, managed)
         let live = if allowed.is_empty() { Vec.new<Camera>() } else { inventory() ?? [] }
         let available = candidates(allowed, live)
         let selected = false
@@ -80,6 +87,7 @@ priv fn bridge(path: str) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
             if current != "" { Video.stop(); current = "" }
             if Video.open(item.id) {
                 current = item.id.clone()
+                label = item.name.clone()
                 selected = true
                 std.sys.Stdio.eprintln("Knurl Camera: using ${item.name}")
                 break
@@ -91,7 +99,7 @@ priv fn bridge(path: str) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    let mode = args.get_cloned(0) ?? "run"
+    let mode = args.get_cloned(0) ?? "menu"
     if mode == "list" {
         let .Some(cameras) = inventory() else { return 1 }
         // Never offer an ambiguous hardware ID, even under distinct labels.
@@ -99,7 +107,8 @@ priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.
         std.sys.Stdio.write_out("${std.json.encode(unique)}\n") catch { std.sys.IoError { .. } => { return 1 } }
         return 0
     }
-    if mode != "run" && mode != "install" && mode != "uninstall" { return 1 }
+    let managed = mode == "managed" || mode == "desktop-camera"
+    if !managed && mode != "run" && mode != "install" && mode != "uninstall" && mode != "menu" { return 1 }
     let result = Video.start(mode)
     if result <= 0 { return if result == 0 { 0 } else { 1 } }
     defer Video.close()
@@ -107,7 +116,7 @@ priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.
     let home = std.sys.Env.var("HOME") ?? ""
     let root = if xdg.starts_with("/") { xdg } else { "$home/.config" }
     let path = args.get_cloned(1) ?? std.path.join(root, "knurl/config.json")
-    bridge(path)
+    bridge(path, managed, mode == "desktop-camera")
 }
 
 pub fn main() -> u8 {

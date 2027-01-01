@@ -4,14 +4,21 @@ priv const CAMERA_HELP: str = r#"Usage: knurl camera [--config FILE] COMMAND
 
   list                   List physical cameras without opening them
   use NAME [NAME ...]    Save sources in priority order (exact names or IDs)
+  on | off               Enable or disable the camera in the Knurl manager
   clear                  Remove all approved sources, leaving a black picture
   run                    Bridge video while an app is using Knurl Camera
   install | uninstall    Request activation or removal of the macOS extension
 
 Example: knurl camera use "Desk Camera" "FaceTime HD Camera"
 Select Knurl Camera in your meeting app. Only saved sources are eligible.
-macOS needs the signed Knurl Camera.app. Linux needs a v4l2loopback output.
+macOS needs the signed Knurl.app. Linux needs a v4l2loopback output.
 "#
+
+priv fn camera_program(dir: str) -> str needs { std.sys.Fs } {
+    if !std.os.macos() { return "$dir/knurl-camera" }
+    if std.sys.Fs.exists("$dir/KnurlDesktop") ?? false { return "$dir/KnurlDesktop" }
+    "/Applications/Knurl.app/Contents/MacOS/KnurlDesktop"
+}
 
 priv fn camera_choice(available: Vec<Camera>, wanted: str) -> Option<Camera> {
     let result: Option<Camera> = .None
@@ -40,7 +47,7 @@ priv fn camera_cli(args: Vec<str>) -> u8
     let exe = std.sys.Process.self_path() ?? ""
     let dir = std.path.parent(std.sys.Fs.resolve(exe) ?? "") ?? ""
     if !dir.starts_with("/") { return error("cannot locate the Knurl installation") }
-    let worker = "$dir/knurl-camera"
+    let worker = if std.os.macos() && (std.sys.Fs.exists("$dir/KnurlDesktop") ?? false) { "$dir/KnurlDesktop" } else { "$dir/knurl-camera" }
     if mode == "run" || mode == "install" || mode == "uninstall" {
         if mode == "run" {
             let .Some(profile) = read_config(path, names(), true) else { return 1 }
@@ -48,18 +55,18 @@ priv fn camera_cli(args: Vec<str>) -> u8
                 return error("choose sources in knurl-gui or use knurl camera use NAME first")
             }
         } else if !std.os.macos() { return error("on Linux, load v4l2loopback instead") }
-        let program = if std.os.macos() { "/Applications/Knurl Camera.app/Contents/MacOS/KnurlCamera" } else { worker.clone() }
-        if !Native.camera(program, mode, path) {
+        let program = camera_program(dir)
+        if !Native.launch(program, mode, path) {
             if std.os.macos() {
-                return error("cannot start $program; the signed Knurl Camera.app must be installed in /Applications first. See camera/README.md")
+                return error("cannot start $program; install the signed Knurl.app in /Applications first")
             }
             return error("cannot start $program; install knurl-camera alongside knurl")
         }
         return 0
     }
-    if mode != "use" && mode != "list" && mode != "clear" { return error("see knurl camera --help") }
+    if mode != "use" && mode != "list" && mode != "clear" && mode != "on" && mode != "off" { return error("see knurl camera --help") }
     let cfg = CameraConfig {}
-    if mode != "clear" {
+    if mode == "list" || mode == "use" {
         let cmd = std.sys.argv_command([worker, "list"])
         cmd.stdout = .Capture
         cmd.timeout_ns = 5000000000
@@ -86,14 +93,19 @@ priv fn camera_cli(args: Vec<str>) -> u8
             cfg.sources.push(item.clone())
         }
     }
+    let .Some(profile) = read_config(path, names(), true) else { return 1 }
+    let saved = profile.devices.camera.clone() ?? CameraConfig {}
+    if mode == "on" || mode == "off" {
+        cfg = saved.clone()
+        cfg.enabled = mode == "on"
+    } else if mode == "use" { cfg.enabled = saved.enabled }
     let why = camera_problem(cfg)
     if why != "" { return error(why) }
-    let .Some(profile) = read_config(path, names(), true) else { return 1 }
     remember_section(path, profile.original, "camera", std.json.encode(cfg)) catch {
         std.sys.IoError { kind, .. } => { return config_io_error(path, kind) }
         std.json.Bad { .. } => { return error("$path: invalid configuration") }
     }
-    std.sys.Stdio.eprintln("Saved camera priority to $path")
+    std.sys.Stdio.eprintln("Saved camera settings to $path")
     0
 }
 

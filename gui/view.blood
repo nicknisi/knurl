@@ -149,6 +149,9 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, LightJob } {
         let s = start(config_path())
+        if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
+            update(mut s, .ShowCameras)
+        }
         ui.app.run("Knurl", 820.0, 570.0, move s, draw) { mut state, move msg, mut cmds =>
             if msg is .Request { command } {
                 request_lights(mut state, command, mut cmds)

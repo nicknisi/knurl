@@ -8,9 +8,10 @@ priv struct Camera { id: str, name: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct CameraConfig { sources: Vec<Camera> = [] }
+priv struct CameraConfig { sources: Vec<Camera> = [], enabled: bool = false }
 
 priv fn camera_problem(cfg: CameraConfig) -> str {
+    if cfg.enabled && cfg.sources.is_empty() { return "Add a camera before enabling Knurl Camera" }
     if cfg.sources.len() > 8 { return "Choose up to eight cameras" }
     let seen = Set.new<str>()
     for source in cfg.sources {

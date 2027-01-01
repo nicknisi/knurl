@@ -27,6 +27,7 @@ static uint8_t picture[HEIGHT * STRIDE];
 static struct { void *data; size_t size; } buffers[4];
 static struct v4l2_pix_format source;
 static volatile sig_atomic_t stopping;
+static pid_t parent;
 static uint64_t last_frame, last_blank;
 
 static void interrupted(int sig) { (void)sig; stopping = 1; }
@@ -119,7 +120,9 @@ static bool format(int fd, enum v4l2_buf_type type, struct v4l2_pix_format *actu
 }
 
 int32_t kn_cam_start(const uint8_t *mode, size_t n) {
-    if (n != 3 || memcmp(mode, "run", 3)) return -1;
+    if ((n == 7 && !memcmp(mode, "managed", 7)) || (n == 14 && !memcmp(mode, "desktop-camera", 14)))
+        parent = getppid();
+    if (!parent && (n != 3 || memcmp(mode, "run", 3))) return -1;
     glob_t nodes = {0};
     glob("/sys/class/video4linux/video*", 0, NULL, &nodes);
     for (size_t i = 0; i < nodes.gl_pathc; ++i) {
@@ -150,7 +153,7 @@ int32_t kn_cam_start(const uint8_t *mode, size_t n) {
     }
     signal(SIGINT, interrupted);
     signal(SIGTERM, interrupted);
-    fprintf(stderr, "Select Knurl Camera in your video app. Ctrl+C to stop.\n");
+    if (!parent) fprintf(stderr, "Select Knurl Camera in your video app. Ctrl+C to stop.\n");
     return 1;
 }
 
@@ -228,7 +231,7 @@ static void convert(const uint8_t *data) {
 
 int32_t kn_cam_tick(void) {
     uint64_t end = millis() + 500;
-    while (!stopping) {
+    while (!stopping && (!parent || getppid() == parent)) {
         uint64_t now = millis();
         if (now >= end) return reading;
         struct pollfd fds[] = {{output, POLLPRI, 0}, {input, POLLIN, 0}};

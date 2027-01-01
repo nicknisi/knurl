@@ -77,6 +77,7 @@ static bool mx_write(const uint8_t frame[20]) {
 }
 
 static void pump(int ms) {
+    if (!manager && !mouse_manager) { poll(NULL, 0, ms); return; }
     @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, ms / 1000.0, true); }
 }
 
@@ -101,7 +102,7 @@ bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
             fprintf(stderr, "knurl: shortcut output needs Accessibility for the launching app in Privacy & Security\n");
             return false;
         }
-        bool ok = false;
+        bool ok = !keypad && !mx4 && !discover;
         if (keypad || detect_au) {
             manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
             if (!manager) return false;

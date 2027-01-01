@@ -23,6 +23,7 @@ static int reply_state;
 
 static void pump(int ms);
 int32_t kn_take(uint8_t *buf, size_t capacity);
+bool kn_alive(void);
 static bool mx_write(const uint8_t frame[20]);
 
 static uint64_t millis(void) {
@@ -108,6 +109,7 @@ int32_t kn_next(uint8_t *packet, size_t size, bool probe, bool asking) {
     while (!lost && !stopped && head == tail) {
         if (probe && millis() >= until) return NOT_FOUND;
         kn_take(NULL, 0);
+        if (!kn_alive()) return 0;
         if (changed()) return RELOAD;
         // Keep releasing held keys while a user considers another peripheral.
         if (asking) {

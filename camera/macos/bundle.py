@@ -1,4 +1,4 @@
-"""Package the Blood video host and its Core Media I/O system extension."""
+"""Package the menu, Blood CLI and editor, and Core Media I/O extension together."""
 import os
 from pathlib import Path
 import plistlib
@@ -20,7 +20,7 @@ group = (team or "UNSIGNED00") + "." + host_id
 
 def metadata(bundle, identifier, executable):
     extension = identifier == extension_id
-    info = dict(CFBundleName="Knurl Camera", CFBundleExecutable=executable, CFBundleIdentifier=identifier,
+    info = dict(CFBundleName="Knurl Camera" if extension else "Knurl", CFBundleExecutable=executable, CFBundleIdentifier=identifier,
                 CFBundlePackageType="SYSX" if extension else "APPL",
                 CFBundleShortVersionString=version, CFBundleVersion=os.getenv("KNURL_BUILD", version),
                 LSMinimumSystemVersion="15.0", NSSystemExtensionUsageDescription=
@@ -32,6 +32,7 @@ def metadata(bundle, identifier, executable):
         info["NSCameraUsageDescription"] = "Send video from your chosen cameras to Knurl Camera during calls."
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     if not identity:
+        subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
         return
     profile = profiles[identifier]
     decoded = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile]))
@@ -59,20 +60,26 @@ def metadata(bundle, identifier, executable):
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=dist) as tmp:
-    app = Path(tmp) / "Knurl Camera.app"
+    app = Path(tmp) / "Knurl.app"
     system = app / "Contents/Library/SystemExtensions" / (extension_id + ".systemextension")
     for bundle in (app, system):
         (bundle / "Contents/MacOS").mkdir(parents=True)
-    shutil.copy2(root / "knurl-camera", app / "Contents/MacOS/KnurlCamera")
+    binaries = app / "Contents/MacOS"
+    shutil.copy2(root / "knurl-camera", binaries / "KnurlDesktop")
+    for src, name in (("knurl", "knurl"), ("gui/knurlgui", "knurl-gui")):
+        shutil.copy2(root / src, binaries / name)
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", identity or "-",
+                        binaries / name], check=True)
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
                     "-target", "arm64-apple-macosx15.0", "-O", root / "camera/macos/Extension.swift",
                     "-o", system / "Contents/MacOS/KnurlCameraExtension"], check=True)
     metadata(system, extension_id, "KnurlCameraExtension")
-    metadata(app, host_id, "KnurlCamera")
-    output = dist / ("Knurl Camera.app" if identity else "Knurl Camera (build check).app")
+    metadata(app, host_id, "KnurlDesktop")
+    subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+    output = dist / ("Knurl.app" if identity else "Knurl (local).app")
     if output.exists():
         if identity:
             raise SystemExit(f"Move the previous signed build before replacing {output}")
         shutil.rmtree(output)
     app.rename(output)
-    print(output if identity else f"Ad-hoc build only, not installable: {output}")
+    print(output if identity else f"Local build, camera extension cannot be activated: {output}")

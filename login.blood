@@ -6,7 +6,8 @@ priv fn xml(text: str) -> str {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 
-priv fn login_entry(exe: str, config: str, mac: bool) -> str {
+priv fn login_entry(exe: str, config: str, mac: bool, desktop: bool = false) -> str {
+    let mode = if desktop { "desktop" } else { "run" }
     for path in [exe.clone(), config.clone()] {
         if !path.starts_with("/") || path.contains("\n") || path.contains("\r") { return "" }
         // Avoid shell and desktop field-code expansion in the XDG Exec key.
@@ -14,12 +15,12 @@ priv fn login_entry(exe: str, config: str, mac: bool) -> str {
             || path.contains("`") || path.contains("%")) { return "" }
     }
     if !mac {
-        return "[Desktop Entry]\n# $OWNER\nVersion=1.0\nType=Application\nName=Knurl\nTerminal=false\nExec=\"$exe\" run \"$config\"\n"
+        return "[Desktop Entry]\n# $OWNER\nVersion=1.0\nType=Application\nName=Knurl\nTerminal=false\nExec=\"$exe\" $mode \"$config\"\n"
     }
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- $OWNER -->\n<plist version=\"1.0\"><dict>
 <key>Label</key><string>com.github.nicknisi.knurl</string>
 <key>ProgramArguments</key><array>
-<string>${xml(exe)}</string><string>run</string><string>${xml(config)}</string>
+<string>${xml(exe)}</string><string>$mode</string><string>${xml(config)}</string>
 </array>
 <key>RunAtLoad</key><true/>
 <key>LimitLoadToSessionType</key><string>Aqua</string>
@@ -28,8 +29,8 @@ priv fn login_entry(exe: str, config: str, mac: bool) -> str {
 
 priv fn login(action: str, home: str, dir: str) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if action != "on" && action != "off" && action != "status" {
-        return error("usage: knurl login on|off|status")
+    if action != "on" && action != "desktop" && action != "off" && action != "status" {
+        return error("usage: knurl login on|desktop|off|status")
     }
     if !home.starts_with("/") || !dir.starts_with("/") { return error("need absolute HOME and config paths") }
     let mac = std.os.macos()
@@ -53,9 +54,9 @@ priv fn login(action: str, home: str, dir: str) -> u8
         return 0
     }
     let config = "$dir/knurl/config.json"
-    if read_config(config, names()).is_none() { return 1 }
+    if read_config(config, names(), action == "desktop").is_none() { return 1 }
     let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
-    let entry = login_entry(exe, config, mac)
+    let entry = login_entry(exe, config, mac, action == "desktop")
     if entry == "" { return error("unsupported executable or config path for login startup") }
     std.sys.Fs.make_dir_all(folder)?
     std.sys.write_text(file, entry)?

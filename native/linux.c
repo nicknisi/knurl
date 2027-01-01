@@ -213,7 +213,7 @@ bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
     detect_au = discover && !keypad;
     detect_mx = discover && !mx4;
     monitoring = monitor;
-    watch_devices();
+    if (keypad || mx4 || discover) watch_devices();
     scan();
     return !lost;
 }
