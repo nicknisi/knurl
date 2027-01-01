@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/nicknisi/knurl/compare/v0.4.0...v0.5.0) (2027-01-01)
+
+
+### Features
+
+* give Knurl a command guide and actionable CLI errors ([#9](https://github.com/nicknisi/knurl/issues/9)) ([426c9ae](https://github.com/nicknisi/knurl/commit/426c9aec45136445e9e892a36417a0ab7bd063d6))
+
 ## [0.4.0](https://github.com/nicknisi/knurl/compare/v0.3.0...v0.4.0) (2027-01-01)
 
 
