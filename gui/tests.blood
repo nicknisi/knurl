@@ -176,3 +176,217 @@ test "a different light cannot silently take over an existing name" {
     assert !valid_light_action("light:unknown:on", s.cfg.lights)
     assert !valid_light_action("light:all:temperature:1", s.cfg.lights)
 }
+
+test "visual mapper resolves app overrides, inheritance and grouped summaries" {
+    provide { std.sys.MemFs } {
+        let path = "/mx.json"
+        std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab","gestureleft":"ctrl+left","gestureright":"ctrl+right"},"apps":{"firefox":{"back":"alt+left"}}}}"#)?
+        let s = start(path)
+        assert s.device == 1 && !s.locked
+        let (act, inh) = resolved_binding(s.cfg.devices[1], "back")
+        assert act == "mod+leftbracket" && !inh
+        let (gsum, gst) = group_summary(s.cfg.devices[1], ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"], "gesture")
+        assert gst == 2u8 && gsum.contains("+2")
+        // Switch to firefox app override: back is direct, gesture is inherited.
+        update(mut s, .Open { index: 1 })
+        let (fb, fbi) = resolved_binding(s.cfg.devices[1], "back")
+        assert fb == "alt+left" && !fbi
+        let (fg, fgi) = resolved_binding(s.cfg.devices[1], "gesture")
+        assert fg == "mod+tab" && fgi
+        // Clearing back in firefox restores inheritance from Defaults.
+        update(mut s, .SetControlAction { input: "back", action: "" })
+        let (rb, rbi) = resolved_binding(s.cfg.devices[1], "back")
+        assert rb == "mod+leftbracket" && rbi
+        // Setting a new override persists cleanly.
+        update(mut s, .SelectControl { input: "actions" })
+        update(mut s, .RecordKey { action: "mod+space" })
+        update(mut s, .Save)
+        assert !s.error
+        let reloaded = start(path)
+        assert (lookup_binding(reloaded.cfg.devices[1].profiles[1], "actions") ?? "") == "mod+space"
+    }
+}
+
+test "shortcut capture produces canonical Knurl chords and cancels on bare Escape" {
+    let rect = ui.Rect.new(0.0, 0.0, 200.0, 36.0)
+    let ev_left = ui.InputEvent { kind: .Key { key: .Left, repeat: false }, x: 0.0, y: 0.0, rect, mods: ui.Mods { ctrl: true }, time_ns: 0u64 }
+    let c1 = capture_key_event(ev_left) ?? ""
+    assert c1 == "ctrl+left" && action_ok(c1)
+
+    let ev_bracket = ui.InputEvent { kind: .Key { key: .Char { ch: 91u32 }, repeat: false }, x: 0.0, y: 0.0, rect, mods: ui.Mods { cmd: true }, time_ns: 0u64 }
+    let c2 = capture_key_event(ev_bracket) ?? ""
+    assert (if std.os.macos() { c2 == "mod+leftbracket" } else { c2 == "meta+leftbracket" }) && action_ok(c2)
+
+    let ev_shift_p = ui.InputEvent { kind: .Key { key: .Char { ch: 80u32 }, repeat: false }, x: 0.0, y: 0.0, rect, mods: ui.Mods { shift: true, ctrl: true }, time_ns: 0u64 }
+    let c3 = capture_key_event(ev_shift_p) ?? ""
+    assert c3 == "ctrl+shift+p" && action_ok(c3)
+
+    let ev_esc = ui.InputEvent { kind: .Key { key: .Escape, repeat: false }, x: 0.0, y: 0.0, rect, mods: ui.Mods {}, time_ns: 0u64 }
+    assert (capture_key_event(ev_esc) ?? "nope") == ""
+
+    let ev_rep = ui.InputEvent { kind: .Key { key: .F { n: 5u8 }, repeat: true }, x: 0.0, y: 0.0, rect, mods: ui.Mods {}, time_ns: 0u64 }
+    assert capture_key_event(ev_rep).is_none()
+
+    let ev_f5 = ui.InputEvent { kind: .Key { key: .F { n: 5u8 }, repeat: false }, x: 0.0, y: 0.0, rect, mods: ui.Mods {}, time_ns: 0u64 }
+    assert (capture_key_event(ev_f5) ?? "") == "f5"
+}
+
+test "visual diagrams stay within canvas stroke/triangle budgets and hit-test accurately" {
+    let dev = Device {}
+    dev.profiles[0].rows.push(Binding { input: "back", action: "mod+leftbracket" })
+    dev.profiles[0].rows.push(Binding { input: "gesture", action: "mod+tab" })
+    let c_mx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 468.0, 436.0), 0u64)
+    paint_mx4(mut c_mx, dev, "gesture")
+    assert c_mx.dropped() == 0u64 && c_mx.len() > 20u64 && c_mx.tri_len() > 20u64
+
+    let c_au = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 468.0, 320.0), 0u64)
+    paint_au05(mut c_au, dev, "voice")
+    assert c_au.dropped() == 0u64 && c_au.len() > 10u64 && c_au.tri_len() > 5u64
+
+    assert (hit_mx4(244.0 - 148.0, 125.0, "back") ?? "") == "middle"
+    assert (hit_mx4(244.0 - 148.0, 125.0, "middle") ?? "") == "wheelup"
+    assert (hit_mx4(182.0 - 148.0, 248.0, "back") ?? "") == "actions"
+    assert (hit_mx4(179.0 - 148.0, 294.0, "back") ?? "") == "gesture"
+    assert (hit_au05(200.0 - 148.0, 128.0, "enter") ?? "") == "voice"
+    assert (hit_au05(266.0 - 148.0, 172.0, "voice") ?? "") == "ctrl+rightbracket"
+    assert (hit_au05(288.0 - 148.0, 172.0, "voice") ?? "") == "wheelup"
+    assert (hit_au05(288.0 - 148.0, 172.0, "wheelup") ?? "") == "wheeldown"
+}
+
+test "light action builder and custom AU05 chords update draft cleanly" {
+    provide { std.sys.MemFs } {
+        let path = "/all.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}},"lights":{"desk":{"host":"desk.local","serial":"AAA"}}}"#)?
+        let s = start(path)
+        update(mut s, .SelectControl { input: "enter" })
+        update(mut s, .SetLightDraft { target: "desk", kind: "brightness", value: "75" })
+        assert (lookup_binding(s.cfg.devices[0].profiles[0], "enter") ?? "") == "light:desk:brightness:75"
+        update(mut s, .AddCustomAuRow)
+        update(mut s, .RenameCustomAu { old_input: "", new_input: "ctrl+shift+p" })
+        update(mut s, .SetControlAction { input: "ctrl+shift+p", action: "mod+k" })
+        update(mut s, .Save)
+        assert !s.error
+        let saved = start(path)
+        assert (lookup_binding(saved.cfg.devices[0].profiles[0], "ctrl+shift+p") ?? "") == "mod+k"
+    }
+}
+
+priv fn test_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let rec = msg is .StartRecord
+    provide { std.sys.MemFs } { update(mut s, move msg) }
+    if !s.locked && rec {
+        cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
+    }
+    cmds
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect needs { std.test.Asserts } {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    w.slab.shown.presented[ix]
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() <= 1.0 }
+
+test "live ui.Scene layout aligns every leader line, handles canvas clicks, and records shortcuts" {
+    provide { std.sys.MemFs } {
+        let path = "/scene.json"
+        std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab"},"apps":{"firefox":{"back":"alt+left"}}},"au05":{"keys":{"voice":"fn"}}}"#)?
+        let s = start(path)
+        update(mut s, .Select { device: 1 })
+        let w = ui.Scene.open<Msg>(512u64, 1060.0, 700.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+        let ws = ui.key("knurl").child("workspace")
+        let prof = rect_of(w, ws.child("profiles"))
+        let stage_pane = rect_of(w, ws.child("stage-pane"))
+        let insp = rect_of(w, ws.child("inspector-pane"))
+        assert prof.x + prof.w < stage_pane.x
+        assert stage_pane.x + stage_pane.w < insp.x
+        assert insp.x + insp.w <= 1060.0
+        assert stage_pane.y + stage_pane.h <= 700.0
+
+        // Verify MX4 hotspot cards align to canvas leader-line Y endpoints.
+        let stage = ws.child("stage-pane").child("mx4-stage")
+        let sr = rect_of(w, stage)
+        assert sr.x >= stage_pane.x && sr.x + sr.w <= stage_pane.x + stage_pane.w
+        assert sr.y >= stage_pane.y && sr.y + sr.h <= stage_pane.y + stage_pane.h
+
+        let left = stage.child("mx4-rails").child("left-rail")
+        let right = stage.child("mx4-rails").child("right-rail")
+        let lkeys = ["thumb", "forward", "back", "actions", "gesture"]
+        let ly: Vec<f32> = [76.0, 146.0, 216.0, 286.0, 356.0]
+        for i in 0..lkeys.len() {
+            let r = rect_of(w, left.child(lkeys[i]))
+            assert near((r.y - sr.y) + r.h * 0.5, ly[i])
+        }
+        let rkeys = ["wheel", "middle", "shift"]
+        let ry: Vec<f32> = [94.0, 166.0, 238.0]
+        for i in 0..rkeys.len() {
+            let r = rect_of(w, right.child(rkeys[i]))
+            assert near((r.y - sr.y) + r.h * 0.5, ry[i])
+        }
+
+        // Click Gesture card -> mounts 5-way gesture pad in inspector.
+        let gr = rect_of(w, left.child("gesture"))
+        let gx = gr.x + gr.w * 0.5
+        let gy = gr.y + gr.h * 0.5
+        w.input_with(mut s, .Down { x: gx, y: gy }, draw, test_on_msg)
+        w.input_with(mut s, .Up { x: gx, y: gy }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.mx_control == "gesture"
+        assert w.slab.shown.find(ws.child("inspector-pane").child("gesture-pad")).is_some()
+
+        // Click directly on Actions Ring inside the mouse graphic area.
+        let ax = sr.x + 181.0
+        let ay = sr.y + 248.0
+        w.input_with(mut s, .Down { x: ax, y: ay }, draw, test_on_msg)
+        w.input_with(mut s, .Up { x: ax, y: ay }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.mx_control == "actions"
+
+        // Click Record keyboard shortcut, then press Ctrl+Left -> saves chord live!
+        let rec_r = rect_of(w, ws.child("inspector-pane").child("recorder"))
+        let rx = rec_r.x + rec_r.w * 0.5
+        let ry_pt = rec_r.y + rec_r.h * 0.5
+        w.input_with(mut s, .Down { x: rx, y: ry_pt }, draw, test_on_msg)
+        w.input_with(mut s, .Up { x: rx, y: ry_pt }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.recording
+        w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { ctrl: true } }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert !s.recording
+        assert (lookup_binding(s.cfg.devices[1].profiles[0], "actions") ?? "") == "ctrl+left"
+
+        // Switch to firefox app override: verify app-bar + mx4-stage stay inside stage-pane.
+        ui.dispatch_with(mut w, mut s, .Open { index: 1 }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let sr_app = rect_of(w, stage)
+        let sp_app = rect_of(w, ws.child("stage-pane"))
+        assert sr_app.y + sr_app.h <= sp_app.y + sp_app.h
+
+        // Switch to AU05 tab: verify AU05 hotspot cards align to canvas leader lines.
+        ui.dispatch_with(mut w, mut s, .Select { device: 0 }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let au = ws.child("stage-pane").child("au05-wrap").child("au05-stage")
+        let aur = rect_of(w, au)
+        let aul = au.child("au05-rails").child("left-rail")
+        let auright = au.child("au05-rails").child("right-rail")
+        let aul_keys = ["voice", "enter", "cancel"]
+        let aul_y: Vec<f32> = [94.0, 166.0, 238.0]
+        for i in 0..aul_keys.len() {
+            let r = rect_of(w, aul.child(aul_keys[i]))
+            assert near((r.y - aur.y) + r.h * 0.5, aul_y[i])
+        }
+        let aur_keys = ["knob-press", "knob-turn"]
+        let aur_y: Vec<f32> = [128.0, 204.0]
+        for i in 0..aur_keys.len() {
+            let r = rect_of(w, auright.child(aur_keys[i]))
+            assert near((r.y - aur.y) + r.h * 0.5, aur_y[i])
+        }
+    }
+}

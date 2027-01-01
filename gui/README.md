@@ -13,9 +13,9 @@ make gui
 
 - **Camera** lists physical sources without opening a capture session. **Add**, **Move up**, and **Remove** edit the saved priority order. Refreshing the list doesn't remove offline cameras. Choose **Enable camera** and save to let a running manager handle the bridge. Disable it to stop the bridge without forgetting your sources. Removing the last source also disables it. See [Knurl Camera](../camera/README.md) for one-time setup.
 
-- Choose AU05 or MX Master 4 for mappings. App overrides inherit unmapped inputs from Defaults. Enter the app ID, not a display label.
+- Choose AU05 or MX Master 4 to map controls visually on the device diagram. Click any button, wheel, or gesture direction, then record a keyboard shortcut or choose a preset, mouse action, light action, or command. App overrides inherit unmapped controls from Defaults. Enter the app ID, not a display label.
 - MX settings apply across apps. Blank numbers and **Keep** omit the setting; **Off** explicitly writes `false`.
-- Tab / Shift-Tab move focus. Enter or Space activates buttons. Cmd-N adds a row, Cmd-Enter validates, Cmd-S saves (Ctrl outside macOS).
+- Tab / Shift-Tab move focus. Enter or Space activates buttons. Cmd-Enter validates, Cmd-S saves (Ctrl outside macOS).
 - Only Save writes. Closing discards unsaved edits. Missing files start empty. The editor checks for external changes before atomic replacement (private file mode). Reopen to load external edits.
 - Use the device-keyed format, e.g. `{"au05":{"keys":{"voice":"fn"}},"mx4":{"dpi":1600}}`. The editor follows existing dotfile symlinks and shows the resolved path. Invalid files, unsupported settings, dangling links and old flat profiles open read-only.
 
