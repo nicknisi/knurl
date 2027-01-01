@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/nicknisi/knurl/compare/v0.7.0...v0.8.0) (2027-01-01)
+
+
+### Features
+
+* narwhal icon and a redesigned editor ([#16](https://github.com/nicknisi/knurl/issues/16)) ([6947e27](https://github.com/nicknisi/knurl/commit/6947e2793437a48a365afcfbadeb6d1f1d8e2046))
+
 ## [0.7.0](https://github.com/nicknisi/knurl/compare/v0.6.0...v0.7.0) (2027-01-01)
 
 

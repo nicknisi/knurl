@@ -1,6 +1,6 @@
 Package {
     name: "knurlgui"
-    version: "0.7.0" // x-release-please-version
+    version: "0.8.0" // x-release-please-version
     toolchain: "0.0.28"
     entry: "knurlgui.main"
     ffi: Ffi { symbols: ["kn_job", "kn_take", "kn_asset_w", "kn_asset_h", "kn_asset_rgba"], common: Link { c_sources: ["generated/job.c", "assets.c"] } }
