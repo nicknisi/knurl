@@ -1,6 +1,6 @@
 namespace knurl
 
-priv const VERSION: str = "0.2.0" // x-release-please-version
+priv const VERSION: str = "0.3.0" // x-release-please-version
 
 priv extern service Native {
     fn start(monitor: bool, keypad: bool, mx4: bool, discover: bool) -> bool = "kn_start"
