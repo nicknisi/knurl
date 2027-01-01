@@ -119,6 +119,13 @@ jobs:
           (cd dist && sha256sum --check SHA256SUMS)
           gh release upload "$TAG" dist/*
           gh release edit "$TAG" --draft=false --latest
+      - name: Sync the Homebrew tap immediately
+        if: steps.publish.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: bash scripts/tap.sh
       - name: Sync the verified recipe to the AUR
         if: steps.publish.outcome == 'success' && vars.KNURL_PUBLISH_AUR == 'true'
         env:
