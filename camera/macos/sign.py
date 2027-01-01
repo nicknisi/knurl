@@ -15,18 +15,25 @@ HOST = "com.github.nicknisi.knurl.camera"
 EXTENSION = HOST + ".extension"
 
 
-def identity():
-    output = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning"], text=True)
+def select_identity(output, team_id=None, wanted=None):
     found = re.findall(r'([A-Fa-f0-9]{40}) "(Developer ID Application: .+ \(([A-Z0-9]{10})\))"', output)
-    matches = [(cert, team) for cert, name, team in found
-               if os.getenv("KNURL_TEAM_ID", team) == team
-               and os.getenv("KNURL_SIGN_IDENTITY", name) in (name, cert)]
+    # The same certificate can appear in both login and System keychains.
+    matches = list(dict.fromkeys(
+        (cert.upper(), team) for cert, name, team in found
+        if (not team_id or team == team_id)
+        and (not wanted or wanted in (name, cert) or wanted.upper() == cert.upper())
+    ))
     if not matches:
         raise SystemExit("No matching Developer ID Application identity with a private key. "
                          "Run this on the signing Mac with its login keychain unlocked.")
     if len(matches) != 1:
         raise SystemExit("Multiple identities found. Set KNURL_TEAM_ID or KNURL_SIGN_IDENTITY to select one.")
     return matches[0]
+
+
+def identity():
+    output = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning"], text=True)
+    return select_identity(output, os.getenv("KNURL_TEAM_ID"), os.getenv("KNURL_SIGN_IDENTITY"))
 
 
 def matches_profile(profile, identifier, team, cert):
