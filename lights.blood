@@ -234,22 +234,6 @@ priv fn control(lights: Map<str, Light>, parts: Vec<str>) -> Map<str, Reading> n
     result
 }
 
-priv const LIGHTS_HELP: str = r#"Usage: knurl lights [--config FILE] [NAME | all] [COMMAND]
-
-Omit NAME to control all lights. On first use, review the lights found on
-your network and confirm once to remember them. No setup file required.
-
-  knurl lights                    Show status (also: knurl lights status)
-  knurl lights toggle             Turn all on if any are off, otherwise off
-  knurl lights on                 Turn all lights on
-  knurl lights left off           Turn off one light
-  knurl lights brightness 60      Set brightness (1 to 100 percent)
-  knurl lights temperature 4500   Set color temperature (2900 to 7000 K)
-  knurl lights discover           Print private discovery JSON without saving
-
-Piped output is JSON. Run knurl lights in a terminal before scripting changes.
-"#
-
 priv fn light_command(command: str) -> Vec<str> {
     if command == "" || command == "all" { return ["all", "status"] }
     let parts = command.split(":")
@@ -276,12 +260,7 @@ priv fn show_lights(readings: Map<str, Reading>) -> u8 needs { std.sys.Stdio } f
     result
 }
 
-priv fn lights_cli(args: Vec<str>) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    let custom = args.len() >= 2 && args[1] == "--config"
-    if custom && (args.len() < 3 || args[2] == "") { return error("--config requires a file path") }
-    let start: u64 = if custom { 3 } else { 1 }
-    let command = std.text.join(args.slice(start, args.len()), ":")
-    let path = if custom { args[2].clone() } else { config_path() }
+priv fn lights_cli(command: str, path: str) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
     run_lights(command, path) catch {
         std.sys.IoError { kind, path: file } => config_io_error(file, kind)
         std.Malformed { .. } => error("$path: expected UTF-8")
@@ -291,10 +270,6 @@ priv fn lights_cli(args: Vec<str>) -> u8 needs { Native, std.sys.Process, std.sy
 
 priv fn run_lights(command: str, path: str) -> u8 needs { Native, std.sys.Process, std.sys.Stdio, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if command == "--help" || command == "-h" || command == "help" {
-        std.sys.Stdio.write_out(LIGHTS_HELP)?
-        return 0
-    }
     let none = "no Key Lights found; check Wi-Fi and Bonjour or Avahi"
     if command == "discover" {
         let found = discover_lights(discovery_lines())
@@ -304,7 +279,22 @@ priv fn run_lights(command: str, path: str) -> u8 needs { Native, std.sys.Proces
     }
     let parts = light_command(command)
     if parts.is_empty() {
-        return error("expected status, on, off, toggle, brightness 1..100 or temperature 2900..7000; see knurl lights --help")
+        let words = command.split(":")
+        let verbs = "status on off toggle brightness temperature discover"
+        let named = words.len() > 1 && label(words[0]) && !verbs.split(" ").contains(words[0]) &&
+            (std.num.parse_u64(words[1]) ?? 0) == 0
+        let prefix = if named { "knurl lights ${words[0]}" } else { "knurl lights" }
+        let verb = words[if named { 1 } else { 0 }]
+        if verb == "brightness" {
+            return error("brightness needs a whole number from 1 to 100 percent\n  Try: $prefix brightness 60")
+        }
+        if verb == "temperature" {
+            return error("temperature needs a whole number from 2900 to 7000 K\n  Try: $prefix temperature 4500")
+        }
+        if verbs.split(" ").contains(verb) {
+            return error("unexpected arguments for '$verb'\n  Try: knurl lights --help")
+        }
+        return unknown_command(prefix, verb, verbs)
     }
     let .Some(profile) = read_config(path, names(), true) else { return 1 }
     let devices = profile.devices.clone()

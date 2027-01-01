@@ -1,19 +1,5 @@
 namespace knurl
 
-priv const CAMERA_HELP: str = r#"Usage: knurl camera [--config FILE] COMMAND
-
-  list                   List physical cameras without opening them
-  use NAME [NAME ...]    Save sources in priority order (exact names or IDs)
-  on | off               Enable or disable the camera in the Knurl manager
-  clear                  Remove all approved sources, leaving a black picture
-  run                    Bridge video while an app is using Knurl Camera
-  install | uninstall    Request activation or removal of the macOS extension
-
-Example: knurl camera use "Desk Camera" "FaceTime HD Camera"
-Select Knurl Camera in your meeting app. Only saved sources are eligible.
-macOS needs the signed Knurl.app. Linux needs a v4l2loopback output.
-"#
-
 priv fn camera_program(dir: str) -> str needs { std.sys.Fs } {
     if !std.os.macos() { return "$dir/knurl-camera" }
     if std.sys.Fs.exists("$dir/KnurlDesktop") ?? false { return "$dir/KnurlDesktop" }
@@ -30,20 +16,17 @@ priv fn camera_choice(available: Vec<Camera>, wanted: str) -> Option<Camera> {
     result
 }
 
-priv fn camera_cli(args: Vec<str>) -> u8
-    needs { Native, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    let custom = args.len() >= 2 && args[1] == "--config"
-    if custom && (args.len() < 3 || args[2] == "") { return error("--config requires a file path") }
-    let start: u64 = if custom { 3 } else { 1 }
-    let mode = args.get_cloned(start) ?? "list"
-    if mode == "--help" || mode == "help" || mode == "-h" {
-        std.sys.Stdio.write_out(CAMERA_HELP) catch { std.sys.IoError { .. } => { return 1 } }
-        return 0
+priv fn camera_cli(args: Vec<str>, path: str) -> u8
+    needs { Native, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let mode = args.get_cloned(0) ?? "list"
+    let choices = "list use clear on off run install uninstall"
+    if !choices.split(" ").contains(mode) { return unknown_command("knurl camera", mode, choices) }
+    if mode == "use" && args.len() < 2 {
+        return error("camera use needs at least one name or ID\n  Run 'knurl camera list' to see your choices.")
     }
-    if (mode != "use" && args.len() > start + 1) || (mode == "use" && args.len() <= start + 1) {
-        return error("see knurl camera --help")
+    if mode != "use" && args.len() > 1 {
+        return error("'knurl camera $mode' takes no arguments\n  Try: knurl camera --help")
     }
-    let path = if custom { args[2].clone() } else { config_path() }
     let exe = std.sys.Process.self_path() ?? ""
     let dir = std.path.parent(std.sys.Fs.resolve(exe) ?? "") ?? ""
     if !dir.starts_with("/") { return error("cannot locate the Knurl installation") }
@@ -64,7 +47,6 @@ priv fn camera_cli(args: Vec<str>) -> u8
         }
         return 0
     }
-    if mode != "use" && mode != "list" && mode != "clear" && mode != "on" && mode != "off" { return error("see knurl camera --help") }
     let cfg = CameraConfig {}
     if mode == "list" || mode == "use" {
         let cmd = std.sys.argv_command([worker, "list"])
@@ -86,9 +68,9 @@ priv fn camera_cli(args: Vec<str>) -> u8
             std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return 1 } }
             return 0
         }
-        for i in start + 1..args.len() {
+        for i in 1..args.len() {
             let .Some(item) = camera_choice(live, args[i]) else {
-                return error("camera not found or name ambiguous; use an ID from knurl camera list")
+                return error("camera ${std.json.encode(args[i])} not found or name ambiguous\n  Use an ID from 'knurl camera list'.")
             }
             cfg.sources.push(item.clone())
         }
@@ -96,6 +78,9 @@ priv fn camera_cli(args: Vec<str>) -> u8
     let .Some(profile) = read_config(path, names(), true) else { return 1 }
     let saved = profile.devices.camera.clone() ?? CameraConfig {}
     if mode == "on" || mode == "off" {
+        if mode == "on" && saved.sources.is_empty() {
+            return error("no cameras selected\n  Run 'knurl camera list', then 'knurl camera use NAME'.")
+        }
         cfg = saved.clone()
         cfg.enabled = mode == "on"
     } else if mode == "use" { cfg.enabled = saved.enabled }

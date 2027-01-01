@@ -30,7 +30,7 @@ priv fn login_entry(exe: str, config: str, mac: bool, desktop: bool = false) -> 
 priv fn login(action: str, home: str, dir: str) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if action != "on" && action != "desktop" && action != "off" && action != "status" {
-        return error("usage: knurl login on|desktop|off|status")
+        return unknown_command("knurl login", action, "on desktop off status")
     }
     if !home.starts_with("/") || !dir.starts_with("/") { return error("need absolute HOME and config paths") }
     let mac = std.os.macos()
