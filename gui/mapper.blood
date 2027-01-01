@@ -329,36 +329,20 @@ priv fn group_summary(dev: Device, inputs: Vec<str>, kind: str) -> (str, u8) {
     if kind == "wheel" {
         let (u, _) = resolved_binding(dev, "wheelup")
         let (d, _) = resolved_binding(dev, "wheeldown")
-        if u != "" && d != "" { return ("↑ ${format_action(u)} · ↓ ${format_action(d)}", state) }
-        if u != "" { return ("↑ ${format_action(u)}", state) }
-        if d != "" { return ("↓ ${format_action(d)}", state) }
+        let su = if u == "wheelup" { "Up" } else { format_action(u) }
+        let sd = if d == "wheeldown" { "Down" } else { format_action(d) }
+        if u != "" && d != "" { return ("↑ $su · ↓ $sd", state) }
+        if u != "" { return ("↑ $su", state) }
+        if d != "" { return ("↓ $sd", state) }
         return ("OS default", 0u8)
     }
     let (action, _) = resolved_binding(dev, inputs[0])
     (format_action(action), state)
 }
 
-// ---------- GPU Canvas Drawing Helpers ----------
+// ---------- Interactive Overlay & Hit-Testing for Real Hardware Renders ----------
 
 priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
-
-priv fn fill_fan(mut c: ui.canvas.Ctx, center: ui.canvas.Pt, ring: Vec<ui.canvas.Pt>, color: ui.Color) {
-    let n = ring.len()
-    if n < 3 { return }
-    for i in 0..n {
-        let next = if i + 1 == n { 0 } else { i + 1 }
-        c.tri_solid(center, ring[i], ring[next], color, 0u32)
-    }
-}
-
-priv fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
-    let tl = pt(x, y)
-    let tr = pt(x + w, y)
-    let br = pt(x + w, y + h)
-    let bl = pt(x, y + h)
-    c.tri_solid(tl, tr, br, color, 0u32)
-    c.tri_solid(tl, br, bl, color, 0u32)
-}
 
 priv fn stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
     let tl = pt(x, y)
@@ -373,16 +357,9 @@ priv fn stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui
 
 priv fn state_ink(selected: bool, state: u8) -> ui.Color {
     if selected { return ui.Color.from_rgb(0x87e3cb, 1.0) }
-    if state == 2u8 { return ui.Color.from_rgb(0x52a896, 1.0) }
-    if state == 1u8 { return ui.Color.from_rgb(0x6697c8, 1.0) }
-    ui.Color.from_rgb(0x3f4e64, 1.0)
-}
-
-priv fn state_fill(selected: bool, state: u8) -> ui.Color {
-    if selected { return ui.Color.from_rgb(0x2d645b, 1.0) }
-    if state == 2u8 { return ui.Color.from_rgb(0x223b3b, 1.0) }
-    if state == 1u8 { return ui.Color.from_rgb(0x223247, 1.0) }
-    ui.Color.from_rgb(0x273242, 1.0)
+    if state == 2u8 { return ui.Color.from_rgb(0x52a896, 0.92) }
+    if state == 1u8 { return ui.Color.from_rgb(0x6697c8, 0.92) }
+    ui.Color.from_rgb(0x4a5b73, 0.78)
 }
 
 priv fn leader(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, elbow: ui.canvas.Pt, to: ui.canvas.Pt, selected: bool, state: u8) {
@@ -391,158 +368,102 @@ priv fn leader(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, elbow: ui.canvas.Pt, to
     let st = ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }
     c.line(from, elbow, st)
     c.line(elbow, to, st)
-    let dot_r: f32 = if selected { 3.2 } else { 2.4 }
+    let dot_r: f32 = if selected { 3.4 } else { 2.4 }
     c.ring(from, dot_r * 0.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: dot_r, ink: color })
 }
 
-// Pure GPU vector diagram of Logitech MX Master 4 (468 x 436 stage).
+priv fn straight_leader(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canvas.Pt, selected: bool, state: u8) {
+    let color = state_ink(selected, state)
+    let width: f32 = if selected { 1.8 } else { 1.1 }
+    c.line(from, to, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND })
+    let dot_r: f32 = if selected { 3.4 } else { 2.4 }
+    c.ring(from, dot_r * 0.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: dot_r, ink: color })
+}
+
+// Interactive button highlights + non-crossing leader lines over mx4.svg (placed at x=140..356, 496 x 436 stage).
 priv fn paint_mx4(mut c: ui.canvas.Ctx, dev: Device, selected: str) {
-    let body_fill = ui.Color.from_rgb(0x202836, 1.0)
-    let wing_fill = ui.Color.from_rgb(0x1b2330, 1.0)
-    let rim_ink = ui.Color.from_rgb(0x52647e, 1.0)
-    let seam_ink = ui.Color.from_rgb(0x36445a, 1.0)
-
-    // Sculpted ergonomic MX Master 4 outer silhouette (clockwise from nose).
-    let outline: Vec<ui.canvas.Pt> = [
-        pt(244.0, 68.0), pt(268.0, 71.0), pt(288.0, 84.0), pt(298.0, 108.0),
-        pt(302.0, 146.0), pt(303.0, 196.0), pt(305.0, 248.0), pt(301.0, 296.0),
-        pt(289.0, 336.0), pt(269.0, 360.0), pt(244.0, 368.0), pt(219.0, 360.0),
-        pt(200.0, 338.0), pt(189.0, 314.0), pt(189.0, 260.0), pt(191.0, 204.0),
-        pt(194.0, 152.0), pt(198.0, 104.0), pt(208.0, 82.0), pt(224.0, 71.0),
-    ]
-    fill_fan(mut c, pt(246.0, 218.0), outline, body_fill)
-
-    // Sculpted left thumb rest wing (iconic MX Master flared apron).
-    let wing: Vec<ui.canvas.Pt> = [
-        pt(193.0, 214.0), pt(173.0, 230.0), pt(163.0, 264.0),
-        pt(166.0, 300.0), pt(179.0, 323.0), pt(196.0, 332.0), pt(198.0, 270.0),
-    ]
-    fill_fan(mut c, pt(182.0, 276.0), wing, wing_fill)
-
-    // Smooth curved outer shell contour.
-    let rim = ui.canvas.StrokeStyle { width: 1.6, ink: rim_ink, caps: ui.CAP_ROUND }
-    let seam = ui.canvas.StrokeStyle { width: 1.0, ink: seam_ink, caps: ui.CAP_ROUND }
-    c.cubic_bezier(pt(244.0, 68.0), pt(286.0, 68.0), pt(303.0, 96.0), pt(303.0, 152.0), rim)
-    c.cubic_bezier(pt(303.0, 152.0), pt(305.0, 216.0), pt(309.0, 286.0), pt(292.0, 334.0), rim)
-    c.cubic_bezier(pt(292.0, 334.0), pt(278.0, 362.0), pt(262.0, 368.0), pt(244.0, 368.0), rim)
-    c.cubic_bezier(pt(244.0, 368.0), pt(220.0, 368.0), pt(204.0, 353.0), pt(192.0, 330.0), rim)
-    c.cubic_bezier(pt(192.0, 330.0), pt(166.0, 316.0), pt(159.0, 266.0), pt(172.0, 232.0), rim)
-    c.cubic_bezier(pt(172.0, 232.0), pt(181.0, 212.0), pt(190.0, 198.0), pt(192.0, 156.0), rim)
-    c.cubic_bezier(pt(192.0, 156.0), pt(194.0, 102.0), pt(206.0, 68.0), pt(244.0, 68.0), rim)
-
-    // Anatomical LMB/RMB seam & subtle palm contour line.
-    c.line(pt(244.0, 69.0), pt(244.0, 102.0), seam)
-    c.line(pt(244.0, 152.0), pt(244.0, 169.0), seam)
-    c.quad_bezier(pt(196.0, 186.0), pt(244.0, 196.0), pt(301.0, 184.0), seam)
-    c.quad_bezier(pt(198.0, 224.0), pt(195.0, 276.0), pt(201.0, 326.0), seam)
-    c.quad_bezier(pt(216.0, 294.0), pt(246.0, 310.0), pt(278.0, 292.0), seam)
-
-    // Control states.
-    let s_wheel = group_state(dev, ["wheelup", "wheeldown"])
-    let s_mid = group_state(dev, ["middle"])
-    let s_shift = group_state(dev, ["shift"])
+    let s_gest = group_state(dev, ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"])
     let s_thumb = group_state(dev, ["thumbleft", "thumbright"])
     let s_fwd = group_state(dev, ["forward"])
     let s_back = group_state(dev, ["back"])
     let s_actions = group_state(dev, ["actions"])
-    let s_gest = group_state(dev, ["gesture", "gestureup", "gesturedown", "gestureleft", "gestureright"])
+    let s_wheel = group_state(dev, ["wheelup", "wheeldown"])
+    let s_mid = group_state(dev, ["middle"])
+    let s_shift = group_state(dev, ["shift"])
 
-    let a_wheel = is_mx_main_wheel(selected)
-    let a_mid = selected == "middle"
-    let a_shift = selected == "shift"
+    let a_gest = is_mx_gesture(selected)
     let a_thumb = is_mx_thumb_wheel(selected)
     let a_fwd = selected == "forward"
     let a_back = selected == "back"
     let a_actions = selected == "actions"
-    let a_gest = is_mx_gesture(selected)
+    let a_wheel = is_mx_main_wheel(selected)
+    let a_mid = selected == "middle"
+    let a_shift = selected == "shift"
 
-    // 1. MagSpeed Main Scroll Wheel (middle click + wheel up/down).
-    let mw_sel = a_wheel || a_mid
-    let mw_st = if s_wheel > s_mid { s_wheel } else { s_mid }
-    fill_rect(mut c, 236.0, 104.0, 16.0, 46.0, state_fill(mw_sel, mw_st))
-    stroke_rect(mut c, 236.0, 104.0, 16.0, 46.0, ui.canvas.StrokeStyle { width: if mw_sel { 1.8 } else { 1.2 }, ink: state_ink(mw_sel, mw_st) })
-    let rib_st = ui.canvas.StrokeStyle { width: 1.0, ink: state_ink(mw_sel, mw_st) }
-    for r in 0..4 {
-        let ry = 113.0 + r.to_f32() * 9.0
-        c.line(pt(239.0, ry), pt(249.0, ry), rib_st)
+    let mint = ui.Color.from_rgb(0x87e3cb, 1.0)
+    let halo = ui.canvas.StrokeStyle { width: 2.0, ink: mint, caps: ui.CAP_ROUND }
+    let glow = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0x87e3cb, 0.25), caps: ui.CAP_ROUND }
+
+    // Highlight active physical control directly on the rendered MX Master 4.
+    if a_gest {
+        stroke_rect(mut c, 196.0, 132.0, 11.0, 24.0, glow)
+        stroke_rect(mut c, 196.0, 132.0, 11.0, 24.0, halo)
+    }
+    if a_thumb {
+        stroke_rect(mut c, 205.5, 161.5, 16.0, 50.0, glow)
+        stroke_rect(mut c, 205.5, 161.5, 16.0, 50.0, halo)
+    }
+    if a_fwd {
+        stroke_rect(mut c, 193.5, 164.0, 10.5, 24.0, glow)
+        stroke_rect(mut c, 193.5, 164.0, 10.5, 24.0, halo)
+    }
+    if a_back {
+        stroke_rect(mut c, 193.0, 191.0, 10.5, 24.0, glow)
+        stroke_rect(mut c, 193.0, 191.0, 10.5, 24.0, halo)
+    }
+    if a_actions {
+        c.ring(pt(193.0, 264.0), 13.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(193.0, 264.0), 13.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_wheel || a_mid {
+        stroke_rect(mut c, 250.5, 89.0, 17.0, 52.0, glow)
+        stroke_rect(mut c, 250.5, 89.0, 17.0, 52.0, halo)
+    }
+    if a_shift {
+        stroke_rect(mut c, 251.5, 177.0, 15.0, 24.0, glow)
+        stroke_rect(mut c, 251.5, 177.0, 15.0, 24.0, halo)
     }
 
-    // 2. Wheel Mode Shift button.
-    fill_rect(mut c, 239.0, 169.0, 10.0, 18.0, state_fill(a_shift, s_shift))
-    stroke_rect(mut c, 239.0, 169.0, 10.0, 18.0, ui.canvas.StrokeStyle { width: if a_shift { 1.8 } else { 1.2 }, ink: state_ink(a_shift, s_shift) })
+    // Left rail leaders (monotonic Y matching real MX Master 4 physical order: Gesture, Thumb wheel, Forward, Back, Actions Ring).
+    leader(mut c, pt(196.0, 144.0), pt(158.0, 76.0), pt(140.0, 76.0), a_gest, s_gest)
+    leader(mut c, pt(206.0, 164.0), pt(160.0, 146.0), pt(140.0, 146.0), a_thumb, s_thumb)
+    leader(mut c, pt(193.0, 176.0), pt(158.0, 216.0), pt(140.0, 216.0), a_fwd, s_fwd)
+    leader(mut c, pt(193.0, 203.0), pt(158.0, 286.0), pt(140.0, 286.0), a_back, s_back)
+    leader(mut c, pt(180.0, 264.0), pt(156.0, 356.0), pt(140.0, 356.0), a_actions, s_actions)
 
-    // 3. Thumb Wheel cylinder on upper-left edge.
-    fill_rect(mut c, 183.0, 118.0, 10.0, 34.0, state_fill(a_thumb, s_thumb))
-    stroke_rect(mut c, 183.0, 118.0, 10.0, 34.0, ui.canvas.StrokeStyle { width: if a_thumb { 1.8 } else { 1.2 }, ink: state_ink(a_thumb, s_thumb) })
-    let tr_st = ui.canvas.StrokeStyle { width: 1.0, ink: state_ink(a_thumb, s_thumb) }
-    c.line(pt(185.0, 127.0), pt(191.0, 127.0), tr_st)
-    c.line(pt(185.0, 135.0), pt(191.0, 135.0), tr_st)
-    c.line(pt(185.0, 143.0), pt(191.0, 143.0), tr_st)
-
-    // 4. Forward & Back side buttons.
-    fill_rect(mut c, 184.0, 160.0, 9.0, 22.0, state_fill(a_fwd, s_fwd))
-    stroke_rect(mut c, 184.0, 160.0, 9.0, 22.0, ui.canvas.StrokeStyle { width: if a_fwd { 1.8 } else { 1.2 }, ink: state_ink(a_fwd, s_fwd) })
-    fill_rect(mut c, 183.0, 189.0, 9.0, 22.0, state_fill(a_back, s_back))
-    stroke_rect(mut c, 183.0, 189.0, 9.0, 22.0, ui.canvas.StrokeStyle { width: if a_back { 1.8 } else { 1.2 }, ink: state_ink(a_back, s_back) })
-
-    // 5. Actions Ring haptic thumb button (circular ring indicator).
-    c.ring(pt(183.0, 248.0), 7.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: if a_actions { 2.0 } else { 1.3 }, ink: state_ink(a_actions, s_actions) })
-    c.ring(pt(183.0, 248.0), 2.2, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 3.2, ink: state_ink(a_actions, s_actions) })
-
-    // 6. Gesture button + subtle 4-way cross on lower thumb wing.
-    c.ring(pt(182.0, 294.0), 9.0, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: if a_gest { 2.0 } else { 1.3 }, ink: state_ink(a_gest, s_gest) })
-    let gx = ui.canvas.StrokeStyle { width: 1.2, ink: state_ink(a_gest, s_gest), caps: ui.CAP_ROUND }
-    c.line(pt(182.0, 289.0), pt(182.0, 299.0), gx)
-    c.line(pt(177.0, 294.0), pt(187.0, 294.0), gx)
-
-    // Leader lines (strictly monotonic Y on both sides -> zero crossings).
-    leader(mut c, pt(183.0, 135.0), pt(164.0, 76.0), pt(148.0, 76.0), a_thumb, s_thumb)
-    leader(mut c, pt(184.0, 171.0), pt(164.0, 146.0), pt(148.0, 146.0), a_fwd, s_fwd)
-    leader(mut c, pt(183.0, 200.0), pt(164.0, 216.0), pt(148.0, 216.0), a_back, s_back)
-    leader(mut c, pt(175.0, 248.0), pt(161.0, 286.0), pt(148.0, 286.0), a_actions, s_actions)
-    leader(mut c, pt(173.0, 294.0), pt(160.0, 356.0), pt(148.0, 356.0), a_gest, s_gest)
-
-    leader(mut c, pt(252.0, 114.0), pt(308.0, 94.0), pt(320.0, 94.0), a_wheel, s_wheel)
-    leader(mut c, pt(252.0, 138.0), pt(308.0, 166.0), pt(320.0, 166.0), a_mid, s_mid)
-    leader(mut c, pt(249.0, 178.0), pt(308.0, 238.0), pt(320.0, 238.0), a_shift, s_shift)
+    // Right rail leaders (Main wheel, Middle click, Wheel mode).
+    leader(mut c, pt(268.0, 102.0), pt(338.0, 94.0), pt(356.0, 94.0), a_wheel, s_wheel)
+    leader(mut c, pt(268.0, 124.0), pt(338.0, 166.0), pt(356.0, 166.0), a_mid, s_mid)
+    leader(mut c, pt(267.0, 189.0), pt(338.0, 238.0), pt(356.0, 238.0), a_shift, s_shift)
 }
 
-// Click hit-testing inside the 172 x 436 center mouse graphic area (local x = stage_x - 148).
+// Click hit-testing inside the 216 x 436 MX Master 4 render (local x = svg x).
 priv fn hit_mx4(lx: f32, ly: f32, current: str) -> Option<str> {
-    let x = lx + 148.0
-    if x >= 224.0 && x <= 264.0 && ly >= 98.0 && ly <= 156.0 {
+    if lx >= 104.0 && lx <= 134.0 && ly >= 82.0 && ly <= 148.0 {
         if current == "middle" { return .Some("wheelup") }
         return .Some("middle")
     }
-    if x >= 228.0 && x <= 262.0 && ly >= 162.0 && ly <= 198.0 { return .Some("shift") }
-    if x >= 170.0 && x <= 204.0 && ly >= 110.0 && ly <= 156.0 { return .Some("thumbleft") }
-    if x >= 170.0 && x <= 204.0 && ly >= 157.0 && ly <= 185.0 { return .Some("forward") }
-    if x >= 170.0 && x <= 204.0 && ly >= 186.0 && ly <= 220.0 { return .Some("back") }
-    if x >= 162.0 && x <= 202.0 && ly >= 226.0 && ly <= 270.0 { return .Some("actions") }
-    if x >= 158.0 && x <= 202.0 && ly >= 271.0 && ly <= 326.0 { return .Some("gesture") }
+    if lx >= 106.0 && lx <= 132.0 && ly >= 172.0 && ly <= 206.0 { return .Some("shift") }
+    if lx >= 50.0 && lx <= 72.0 && ly >= 128.0 && ly <= 160.0 { return .Some("gesture") }
+    if lx >= 64.0 && lx <= 84.0 && ly >= 160.0 && ly <= 216.0 { return .Some("thumbleft") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 162.0 && ly <= 190.0 { return .Some("forward") }
+    if lx >= 48.0 && lx <= 64.0 && ly >= 191.0 && ly <= 220.0 { return .Some("back") }
+    if lx >= 22.0 && lx <= 78.0 && ly >= 226.0 && ly <= 354.0 { return .Some("actions") }
     .None
 }
 
-// Pure GPU vector diagram of Ulanzi AU05 Vibe Key (468 x 340 stage).
+// Interactive highlights + leaders over au05.svg (placed at x=140..356, 496 x 380 stage).
 priv fn paint_au05(mut c: ui.canvas.Ctx, dev: Device, selected: str) {
-    let body_fill = ui.Color.from_rgb(0x202836, 1.0)
-    let rim = ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.from_rgb(0x52647e, 1.0), caps: ui.CAP_ROUND }
-
-    // Rounded keypad enclosure (142 x 152 centered at x=235, y=172, corner radius 12).
-    let pad_pts: Vec<ui.canvas.Pt> = [
-        pt(176.0, 96.0), pt(294.0, 96.0), pt(306.0, 108.0), pt(306.0, 236.0),
-        pt(294.0, 248.0), pt(176.0, 248.0), pt(164.0, 236.0), pt(164.0, 108.0),
-    ]
-    fill_fan(mut c, pt(235.0, 172.0), pad_pts, body_fill)
-    c.line(pt(176.0, 96.0), pt(294.0, 96.0), rim)
-    c.quad_bezier(pt(294.0, 96.0), pt(306.0, 96.0), pt(306.0, 108.0), rim)
-    c.line(pt(306.0, 108.0), pt(306.0, 236.0), rim)
-    c.quad_bezier(pt(306.0, 236.0), pt(306.0, 248.0), pt(294.0, 248.0), rim)
-    c.line(pt(294.0, 248.0), pt(176.0, 248.0), rim)
-    c.quad_bezier(pt(176.0, 248.0), pt(164.0, 248.0), pt(164.0, 236.0), rim)
-    c.line(pt(164.0, 236.0), pt(164.0, 108.0), rim)
-    c.quad_bezier(pt(164.0, 108.0), pt(164.0, 96.0), pt(176.0, 96.0), rim)
-
     let s_k1 = group_state(dev, ["voice"])
     let s_k2 = group_state(dev, ["enter"])
     let s_k3 = group_state(dev, ["ctrl+c"])
@@ -555,42 +476,55 @@ priv fn paint_au05(mut c: ui.canvas.Ctx, dev: Device, selected: str) {
     let a_press = selected == "ctrl+rightbracket"
     let a_turn = is_au_knob_turn(selected)
 
-    // 3 tactile keys on the left of the AU05 pad.
-    fill_rect(mut c, 178.0, 112.0, 46.0, 34.0, state_fill(a_k1, s_k1))
-    stroke_rect(mut c, 178.0, 112.0, 46.0, 34.0, ui.canvas.StrokeStyle { width: if a_k1 { 1.8 } else { 1.2 }, ink: state_ink(a_k1, s_k1) })
+    let mint = ui.Color.from_rgb(0x87e3cb, 1.0)
+    let halo = ui.canvas.StrokeStyle { width: 2.0, ink: mint, caps: ui.CAP_ROUND }
+    let glow = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0x87e3cb, 0.25), caps: ui.CAP_ROUND }
 
-    fill_rect(mut c, 178.0, 155.0, 46.0, 34.0, state_fill(a_k2, s_k2))
-    stroke_rect(mut c, 178.0, 155.0, 46.0, 34.0, ui.canvas.StrokeStyle { width: if a_k2 { 1.8 } else { 1.2 }, ink: state_ink(a_k2, s_k2) })
+    if a_press {
+        c.ring(pt(248.0, 118.0), 17.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(248.0, 118.0), 17.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_turn {
+        c.ring(pt(248.0, 118.0), 36.0, 0.0, 6.284, 1.0, glow)
+        c.ring(pt(248.0, 118.0), 36.0, 0.0, 6.284, 1.0, halo)
+    }
+    if a_k1 {
+        stroke_rect(mut c, 215.0, 169.5, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 169.5, 66.0, 55.0, halo)
+    }
+    if a_k2 {
+        stroke_rect(mut c, 215.0, 229.0, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 229.0, 66.0, 55.0, halo)
+    }
+    if a_k3 {
+        stroke_rect(mut c, 215.0, 288.5, 66.0, 55.0, glow)
+        stroke_rect(mut c, 215.0, 288.5, 66.0, 55.0, halo)
+    }
 
-    fill_rect(mut c, 178.0, 198.0, 46.0, 34.0, state_fill(a_k3, s_k3))
-    stroke_rect(mut c, 178.0, 198.0, 46.0, 34.0, ui.canvas.StrokeStyle { width: if a_k3 { 1.8 } else { 1.2 }, ink: state_ink(a_k3, s_k3) })
+    // Left rail leaders run straight horizontally into the 3 physical keys below the knob!
+    straight_leader(mut c, pt(214.0, 196.0), pt(140.0, 196.0), a_k1, s_k1)
+    straight_leader(mut c, pt(214.0, 256.0), pt(140.0, 256.0), a_k2, s_k2)
+    straight_leader(mut c, pt(214.0, 316.0), pt(140.0, 316.0), a_k3, s_k3)
 
-    // Rotary encoder knob on the right (outer ring = turn, inner cap = press).
-    c.ring(pt(266.0, 172.0), 26.0, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: if a_turn { 2.4 } else { 1.5 }, ink: state_ink(a_turn, s_turn) })
-    c.ring(pt(266.0, 172.0), 19.0, -0.9, 0.9, 1.0, ui.canvas.StrokeStyle { width: 1.2, ink: state_ink(a_turn, s_turn), caps: ui.CAP_ROUND })
-    c.ring(pt(266.0, 172.0), 12.0, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: if a_press { 2.2 } else { 1.3 }, ink: state_ink(a_press, s_press) })
-    c.ring(pt(266.0, 172.0), 4.0, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 5.0, ink: state_ink(a_press, s_press) })
-
-    // Leader lines.
-    leader(mut c, pt(178.0, 129.0), pt(158.0, 94.0), pt(148.0, 94.0), a_k1, s_k1)
-    leader(mut c, pt(178.0, 172.0), pt(158.0, 166.0), pt(148.0, 166.0), a_k2, s_k2)
-    leader(mut c, pt(178.0, 215.0), pt(158.0, 238.0), pt(148.0, 238.0), a_k3, s_k3)
-
-    leader(mut c, pt(266.0, 160.0), pt(306.0, 128.0), pt(320.0, 128.0), a_press, s_press)
-    leader(mut c, pt(292.0, 176.0), pt(308.0, 204.0), pt(320.0, 204.0), a_turn, s_turn)
+    // Right rail leaders point cleanly to knob press (center) and knob turn (outer rim).
+    leader(mut c, pt(255.0, 108.0), pt(334.0, 82.0), pt(356.0, 82.0), a_press, s_press)
+    leader(mut c, pt(284.0, 126.0), pt(334.0, 154.0), pt(356.0, 154.0), a_turn, s_turn)
 }
 
+// Click hit-testing inside the 216 x 380 Ulanzi AU05 render (local x = svg x).
 priv fn hit_au05(lx: f32, ly: f32, current: str) -> Option<str> {
-    let x = lx + 148.0
-    if x >= 174.0 && x <= 228.0 && ly >= 108.0 && ly <= 148.0 { return .Some("voice") }
-    if x >= 174.0 && x <= 228.0 && ly >= 152.0 && ly <= 192.0 { return .Some("enter") }
-    if x >= 174.0 && x <= 228.0 && ly >= 195.0 && ly <= 235.0 { return .Some("ctrl+c") }
-    if x >= 238.0 && x <= 296.0 && ly >= 142.0 && ly <= 202.0 {
-        let dx = x - 266.0
-        let dy = ly - 172.0
-        if dx * dx + dy * dy <= 196.0 { return .Some("ctrl+rightbracket") }
+    let dx = lx - 108.0
+    let dy = ly - 118.0
+    let d2 = dx * dx + dy * dy
+    if d2 <= 324.0 { return .Some("ctrl+rightbracket") }
+    if d2 <= 1444.0 {
         if current == "wheelup" { return .Some("wheeldown") }
         return .Some("wheelup")
+    }
+    if lx >= 72.0 && lx <= 144.0 {
+        if ly >= 168.0 && ly <= 226.0 { return .Some("voice") }
+        if ly >= 227.0 && ly <= 286.0 { return .Some("enter") }
+        if ly >= 287.0 && ly <= 346.0 { return .Some("ctrl+c") }
     }
     .None
 }
@@ -628,7 +562,7 @@ priv fn hotspot_card(
     let sub_rgb: u32 = if selected { 0x87e3cb } else if state == 2u8 { 0xbdebe0 } else if state == 1u8 { 0x8dbce8 } else { 0x8c9bb0 }
     let dot_st = v.style(ui.Style { bg: ink(dot_rgb), corners: .Circle })
     let st = v.style(hotspot_style(selected, state))
-    v.col(key, ui.Box { w: fixed(148.0), h: fixed(56.0), gap: 4.0, justify: .Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: fixed(140.0), h: fixed(56.0), gap: 4.0, justify: .Center, style: st }) { mut v =>
         v.on_click(.SelectControl { input: target_input.clone() })
         v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: dot_st })
@@ -661,21 +595,27 @@ priv fn mx4_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
     let wheel_target = if is_mx_main_wheel(sel) { sel.clone() } else { "wheelup" }
     let gest_target = if is_mx_gesture(sel) { sel.clone() } else { "gesture" }
 
-    v.stack("mx4-stage", ui.Box { w: fixed(468.0), h: fixed(436.0) }) { mut v =>
+    v.stack("mx4-stage", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+        if s.mx4_img.raw != 0u32 {
+            v.row("mx4-art", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+                v.spacer("l", fixed(140.0), fixed(1.0))
+                v.image("mx4-img", ui.Size { w: 216.0, h: 436.0 }, s.mx4_img)
+            }
+        }
         let dev_copy = dev.clone()
         let sel_copy = sel.clone()
-        v.canvas_static("mx4-canvas", ui.Size { w: 468.0, h: 436.0 }) { mut c =>
+        v.canvas_static("mx4-canvas", ui.Size { w: 496.0, h: 436.0 }) { mut c =>
             paint_mx4(mut c, dev_copy, sel_copy)
         }
-        v.row("mx4-rails", ui.Box { w: fixed(468.0), h: fixed(436.0) }) { mut v =>
-            v.col("left-rail", ui.Box { w: fixed(148.0), h: fixed(436.0), gap: 14.0, pad: ui.Insets { left: 0.0, top: 48.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("mx4-rails", ui.Box { w: fixed(496.0), h: fixed(436.0) }) { mut v =>
+            v.col("left-rail", ui.Box { w: fixed(140.0), h: fixed(436.0), gap: 14.0, pad: ui.Insets { left: 0.0, top: 48.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                hotspot_card(mut v, "gesture", "Gesture", sum_gest, is_mx_gesture(sel), st_gest, gest_target)
                 hotspot_card(mut v, "thumb", "Thumb wheel", sum_thumb, is_mx_thumb_wheel(sel), st_thumb, thumb_target)
                 hotspot_card(mut v, "forward", "Forward", sum_fwd, sel == "forward", st_fwd, "forward")
                 hotspot_card(mut v, "back", "Back", sum_back, sel == "back", st_back, "back")
                 hotspot_card(mut v, "actions", "Actions Ring", sum_act, sel == "actions", st_act, "actions")
-                hotspot_card(mut v, "gesture", "Gesture", sum_gest, is_mx_gesture(sel), st_gest, gest_target)
             }
-            v.rect("mouse-hit", ui.Box { w: fixed(172.0), h: fixed(436.0) })
+            v.rect("mouse-hit", ui.Box { w: fixed(216.0), h: fixed(436.0) })
             let cur_sel = sel.clone()
             v.on_input_masked(ui.InputMask.pointer()) { move ev =>
                 if ev.kind is .Down { button: .Left, .. } {
@@ -685,7 +625,7 @@ priv fn mx4_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
                 }
                 .Pass
             }
-            v.col("right-rail", ui.Box { w: fixed(148.0), h: fixed(436.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 66.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("right-rail", ui.Box { w: fixed(140.0), h: fixed(436.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 66.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 hotspot_card(mut v, "wheel", "Main wheel", sum_wheel, is_mx_main_wheel(sel), st_wheel, wheel_target)
                 hotspot_card(mut v, "middle", "Middle click", sum_mid, sel == "middle", st_mid, "middle")
                 hotspot_card(mut v, "shift", "Wheel mode", sum_shift, sel == "shift", st_shift, "shift")
@@ -717,20 +657,26 @@ priv fn au05_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
     let (sum_turn, st_turn) = group_summary(dev, ["wheelup", "wheeldown"], "wheel")
     let turn_target = if is_au_knob_turn(sel) { sel.clone() } else { "wheelup" }
 
-    v.col("au05-wrap", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        v.stack("au05-stage", ui.Box { w: fixed(468.0), h: fixed(320.0) }) { mut v =>
+    v.col("au05-wrap", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.stack("au05-stage", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+            if s.au05_img.raw != 0u32 {
+                v.row("au05-art", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+                    v.spacer("l", fixed(140.0), fixed(1.0))
+                    v.image("au05-img", ui.Size { w: 216.0, h: 380.0 }, s.au05_img)
+                }
+            }
             let dev_copy = dev.clone()
             let sel_copy = sel.clone()
-            v.canvas_static("au05-canvas", ui.Size { w: 468.0, h: 320.0 }) { mut c =>
+            v.canvas_static("au05-canvas", ui.Size { w: 496.0, h: 380.0 }) { mut c =>
                 paint_au05(mut c, dev_copy, sel_copy)
             }
-            v.row("au05-rails", ui.Box { w: fixed(468.0), h: fixed(320.0) }) { mut v =>
-                v.col("left-rail", ui.Box { w: fixed(148.0), h: fixed(320.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 66.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("au05-rails", ui.Box { w: fixed(496.0), h: fixed(380.0) }) { mut v =>
+                v.col("left-rail", ui.Box { w: fixed(140.0), h: fixed(380.0), gap: 4.0, pad: ui.Insets { left: 0.0, top: 168.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                     hotspot_card(mut v, "voice", "Voice (K1)", sum_k1, sel == "voice", st_k1, "voice")
                     hotspot_card(mut v, "enter", "Confirm (K2)", sum_k2, sel == "enter", st_k2, "enter")
                     hotspot_card(mut v, "cancel", "Cancel (K3)", sum_k3, sel == "ctrl+c", st_k3, "ctrl+c")
                 }
-                v.rect("au-hit", ui.Box { w: fixed(172.0), h: fixed(320.0) })
+                v.rect("au-hit", ui.Box { w: fixed(216.0), h: fixed(380.0) })
                 let cur_sel = sel.clone()
                 v.on_input_masked(ui.InputMask.pointer()) { move ev =>
                     if ev.kind is .Down { button: .Left, .. } {
@@ -740,14 +686,20 @@ priv fn au05_diagram(s: Editor, dev: Device, mut v: ui.View<Msg>) {
                     }
                     .Pass
                 }
-                v.col("right-rail", ui.Box { w: fixed(148.0), h: fixed(320.0), gap: 20.0, pad: ui.Insets { left: 0.0, top: 100.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.col("right-rail", ui.Box { w: fixed(140.0), h: fixed(380.0), gap: 16.0, pad: ui.Insets { left: 0.0, top: 54.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                     hotspot_card(mut v, "knob-press", "Knob press", sum_press, sel == "ctrl+rightbracket", st_press, "ctrl+rightbracket")
                     hotspot_card(mut v, "knob-turn", "Knob turn", sum_turn, is_au_knob_turn(sel), st_turn, turn_target)
+                    v.spacer("sp", .Fill, fixed(44.0))
+                    v.col("legend", ui.Box { gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        legend_dot(mut v, "m", 0x87e3cb, "Mapped")
+                        if dev.selected > 0 { legend_dot(mut v, "i", 0x7db3e8, "Inherited") }
+                        legend_dot(mut v, "d", 0x4b5b73, "OS default")
+                    }
                 }
             }
         }
         let customs = custom_au_inputs(dev.profiles[dev.selected])
-        v.row("custom-bar", ui.Box { w: fixed(468.0), gap: 8.0, align: .Center }) { mut v =>
+        v.row("custom-bar", ui.Box { w: fixed(496.0), gap: 8.0, align: .Center }) { mut v =>
             v.label_styled("Custom chords:", v.style(muted()))
             for i in 0..customs.len() {
                 let c_in = customs[i]
@@ -958,7 +910,7 @@ priv fn inspector_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
     let (resolved, inherited) = resolved_binding(dev, input)
     let is_custom_au = s.device == 0 && !AU_STANDARD.contains(input)
 
-    v.scroll("inspector-pane", ui.Box { w: fixed(316.0), ..panel(mut v) }) { mut v =>
+    v.scroll("inspector-pane", ui.Box { w: fixed(310.0), gap: 9.0, ..panel(mut v) }) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.text_box("ctrl-title", control_title(s.device, input), .Fill, .Hug, v.style(title()))
             if input != "" {
@@ -1044,7 +996,7 @@ priv fn visual_mappings_view(s: Editor, dev: Device, mut v: ui.View<Msg>) {
     let p = dev.selected
     let profile = dev.profiles[p]
     v.row("workspace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.col("profiles", ui.Box { w: fixed(168.0), ..panel(mut v) }) { mut v =>
+        v.col("profiles", ui.Box { w: fixed(158.0), ..panel(mut v) }) { mut v =>
             v.label_styled("Profiles", v.style(title()))
             v.scroll("apps-${s.device}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
                 for i in 0..dev.profiles.len() {

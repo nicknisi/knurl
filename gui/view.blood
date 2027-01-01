@@ -92,20 +92,42 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
+priv extern service DeviceAssets {
+    fn width(id: u32) -> u32 = "kn_asset_w"
+    fn height(id: u32) -> u32 = "kn_asset_h"
+    fn decode(id: u32, mut out: [u8]) -> i32 = "kn_asset_rgba"
+}
+
+priv fn upload_asset(mut sh: ui.Window, id: u32) -> ui.ImageId needs { DeviceAssets, ui.WindowHost } {
+    let w = DeviceAssets.width(id).to_u64()
+    let h = DeviceAssets.height(id).to_u64()
+    if w == 0u64 || h == 0u64 { return ui.ImageId.none() }
+    let buf = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let got = DeviceAssets.decode(id, mut buf)
+    if got <= 0 || got.to_u64() != buf.len() { return ui.ImageId.none() }
+    sh.upload_image(buf.view_of(), w, h)
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, LightJob } {
+    provide { std.sys.Host, ui.WindowHost, LightJob, DeviceAssets } {
         let s = start(config_path())
         if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
             update(mut s, .ShowCameras)
         }
-        ui.app.run("Knurl", 1060.0, 700.0, move s, draw) { mut state, move msg, mut cmds =>
+        let sh = ui.Window.open(1080.0, 700.0, "Knurl", .Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        s.mx4_img = upload_asset(mut sh, 0u32)
+        s.au05_img = upload_asset(mut sh, 1u32)
+        let scene = ui.Scene.new<Msg>(1080.0, 700.0)
+        sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             if msg is .Request { command } {
                 request_lights(mut state, command, mut cmds)
-                return
+                return cmds
             }
             if msg is .Poll {
                 poll_lights(mut state, mut cmds)
-                return
+                return cmds
             }
             let refresh = msg is .ShowLights
             let cameras = msg is .ShowCameras
@@ -124,6 +146,8 @@ pub fn main() -> u8 {
                     cmds.focus(ui.key("knurl").child("workspace").child("inspector-pane").child("recorder"))
                 }
             }
+            cmds
         }
+        0u8
     }
 }

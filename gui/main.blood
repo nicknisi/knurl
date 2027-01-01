@@ -24,6 +24,8 @@ priv struct Editor {
     light_target: str = "all"
     light_kind: str = "toggle"
     light_val: str = "60"
+    mx4_img: ui.ImageId = ui.ImageId.none()
+    au05_img: ui.ImageId = ui.ImageId.none()
 }
 
 priv enum Msg {

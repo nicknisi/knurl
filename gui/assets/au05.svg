@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="380" viewBox="0 0 216 380">
+  <defs>
+    <filter id="drop" x="-30%" y="-10%" width="160%" height="125%">
+      <feDropShadow dx="0" dy="9" stdDeviation="8" flood-color="#04070c" flood-opacity="0.72"/>
+    </filter>
+    <filter id="amberGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.4"/>
+    </filter>
+    <filter id="keyShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#090d14" flood-opacity="0.55"/>
+    </filter>
+
+    <!-- CNC brushed silver-aluminum body (matching real Ulanzi AU05) -->
+    <linearGradient id="aluBody" x1="0%" y1="0%" x2="100%" y2="8%">
+      <stop offset="0%" stop-color="#d4dae2"/>
+      <stop offset="16%" stop-color="#b8c0ca"/>
+      <stop offset="52%" stop-color="#a1aab6"/>
+      <stop offset="86%" stop-color="#87909d"/>
+      <stop offset="100%" stop-color="#69717e"/>
+    </linearGradient>
+
+    <!-- Subtle top-to-bottom anodized falloff -->
+    <linearGradient id="aluVert" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#10151e" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Brushed aluminum circular rotary knob -->
+    <radialGradient id="knobCap" cx="38%" cy="34%" r="65%">
+      <stop offset="0%" stop-color="#edf1f6"/>
+      <stop offset="48%" stop-color="#c3cbd5"/>
+      <stop offset="85%" stop-color="#96a0ad"/>
+      <stop offset="100%" stop-color="#76808d"/>
+    </radialGradient>
+    <linearGradient id="knobRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7f9fc"/>
+      <stop offset="45%" stop-color="#aeb7c4"/>
+      <stop offset="100%" stop-color="#5d6673"/>
+    </linearGradient>
+
+    <!-- Off-white Gateron low-profile square keycap -->
+    <linearGradient id="keyCap" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#f8f9fb"/>
+      <stop offset="55%" stop-color="#e8ecf1"/>
+      <stop offset="100%" stop-color="#cfd6df"/>
+    </linearGradient>
+    <radialGradient id="keyDish" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#edf0f5"/>
+      <stop offset="100%" stop-color="#d8dee7"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Tall vertical CNC aluminum Ulanzi AU05 Vibe Key (90 x 342 centered at x=108, y=190) -->
+  <g filter="url(#drop)">
+    <!-- Subtle right-edge power button protrusion -->
+    <rect x="152" y="42" width="3.5" height="14" rx="1.5" fill="#7c8593" stroke="#4c5461" stroke-width="0.6"/>
+
+    <!-- Main CNC aluminum monolith -->
+    <rect x="63" y="19" width="90" height="342" rx="11" fill="url(#aluBody)"/>
+    <rect x="63" y="19" width="90" height="342" rx="11" fill="url(#aluVert)"/>
+    <!-- Chamfered machined edge highlight -->
+    <rect x="64.2" y="20.2" width="87.6" height="339.6" rx="10" fill="none" stroke="#eef3f8" stroke-opacity="0.55" stroke-width="1.1"/>
+    <rect x="63" y="19" width="90" height="342" rx="11" fill="none" stroke="#3c4452" stroke-opacity="0.65" stroke-width="1.0"/>
+
+    <!-- Top etched Ulanzi wordmark -->
+    <text x="108" y="37" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600"
+          fill="#626b78" fill-opacity="0.82" letter-spacing="0.8">Ulanzi</text>
+
+    <!-- 6 vertical perforated microphone slits (exact AU05 signature!) -->
+    <g>
+      <rect x="75" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <rect x="87" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <rect x="99" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <rect x="111" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <rect x="123" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <rect x="135" y="45" width="6.5" height="23" rx="3.2" fill="#3a424e" stroke="#d8dfe8" stroke-opacity="0.5" stroke-width="0.6"/>
+      <!-- Fine dark grille perforations inside slits -->
+      <g fill="#191e26">
+        <circle cx="78.2" cy="50" r="1.2"/><circle cx="78.2" cy="54.5" r="1.2"/><circle cx="78.2" cy="59" r="1.2"/><circle cx="78.2" cy="63.5" r="1.2"/>
+        <circle cx="90.2" cy="50" r="1.2"/><circle cx="90.2" cy="54.5" r="1.2"/><circle cx="90.2" cy="59" r="1.2"/><circle cx="90.2" cy="63.5" r="1.2"/>
+        <circle cx="102.2" cy="50" r="1.2"/><circle cx="102.2" cy="54.5" r="1.2"/><circle cx="102.2" cy="59" r="1.2"/><circle cx="102.2" cy="63.5" r="1.2"/>
+        <circle cx="114.2" cy="50" r="1.2"/><circle cx="114.2" cy="54.5" r="1.2"/><circle cx="114.2" cy="59" r="1.2"/><circle cx="114.2" cy="63.5" r="1.2"/>
+        <circle cx="126.2" cy="50" r="1.2"/><circle cx="126.2" cy="54.5" r="1.2"/><circle cx="126.2" cy="59" r="1.2"/><circle cx="126.2" cy="63.5" r="1.2"/>
+        <circle cx="138.2" cy="50" r="1.2"/><circle cx="138.2" cy="54.5" r="1.2"/><circle cx="138.2" cy="59" r="1.2"/><circle cx="138.2" cy="63.5" r="1.2"/>
+      </g>
+    </g>
+
+    <!-- Warm amber LED under-glow ring around the aluminum rotary knob -->
+    <circle cx="108" cy="119" r="37.5" fill="none" stroke="#f7be59" stroke-width="5.5" stroke-opacity="0.72" filter="url(#amberGlow)"/>
+    <circle cx="108" cy="119" r="36.2" fill="#2c2416" stroke="#f8c96b" stroke-width="2.0" stroke-opacity="0.92"/>
+
+    <!-- Machined silver Rotary Knob -->
+    <circle cx="108" cy="118" r="34.5" fill="url(#knobRim)"/>
+    <circle cx="108" cy="117.5" r="31.5" fill="url(#knobCap)" stroke="#edf2f7" stroke-opacity="0.6" stroke-width="0.9"/>
+    <!-- 4 cardinal etched indicator ticks (N / E / S / W from real AU05 close-up photo) -->
+    <g stroke="#6c7582" stroke-width="1.2" stroke-linecap="round" stroke-opacity="0.75">
+      <line x1="108" y1="89" x2="108" y2="95"/>
+      <line x1="108" y1="140" x2="108" y2="146"/>
+      <line x1="79.5" y1="117.5" x2="85.5" y2="117.5"/>
+      <line x1="130.5" y1="117.5" x2="136.5" y2="117.5"/>
+    </g>
+
+    <!-- Recessed dark switch well for the 3 stacked mechanical keys -->
+    <rect x="72.5" y="167" width="71" height="179" rx="6" fill="#272e38" stroke="#626b78" stroke-width="0.8"/>
+
+    <!-- KEY 1 (Top): Voice / Microphone icon -->
+    <g filter="url(#keyShadow)">
+      <rect x="75.5" y="170" width="65" height="54" rx="4.5" fill="url(#keyCap)" stroke="#ffffff" stroke-opacity="0.8" stroke-width="0.8"/>
+      <circle cx="108" cy="197" r="20.5" fill="url(#keyDish)" stroke="#c5cdd8" stroke-width="0.9"/>
+      <!-- Microphone glyph -->
+      <rect x="104.5" y="188.5" width="7" height="11.5" rx="3.5" fill="none" stroke="#2d3643" stroke-width="1.7"/>
+      <path d="M 101.2 197.2 A 6.8 6.8 0 0 0 114.8 197.2" fill="none" stroke="#2d3643" stroke-width="1.6" stroke-linecap="round"/>
+      <line x1="108" y1="204" x2="108" y2="207.2" stroke="#2d3643" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+
+    <!-- KEY 2 (Middle): Confirm / Checkmark in broken circle -->
+    <g filter="url(#keyShadow)">
+      <rect x="75.5" y="229.5" width="65" height="54" rx="4.5" fill="url(#keyCap)" stroke="#ffffff" stroke-opacity="0.8" stroke-width="0.8"/>
+      <circle cx="108" cy="256.5" r="20.5" fill="url(#keyDish)" stroke="#c5cdd8" stroke-width="0.9"/>
+      <!-- Check-in-broken-circle glyph (matching real AU05 photo) -->
+      <path d="M 101 251 A 8.5 8.5 0 1 1 100.5 261" fill="none" stroke="#2d3643" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M 103.5 256.5 L 106.8 259.8 L 113.2 253.2" fill="none" stroke="#2d3643" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- KEY 3 (Bottom): Cancel / X in broken circle -->
+    <g filter="url(#keyShadow)">
+      <rect x="75.5" y="289" width="65" height="54" rx="4.5" fill="url(#keyCap)" stroke="#ffffff" stroke-opacity="0.8" stroke-width="0.8"/>
+      <circle cx="108" cy="316" r="20.5" fill="url(#keyDish)" stroke="#c5cdd8" stroke-width="0.9"/>
+      <!-- X-in-broken-circle glyph (matching real AU05 photo) -->
+      <path d="M 101 310.5 A 8.5 8.5 0 1 1 100.5 320.5" fill="none" stroke="#2d3643" stroke-width="1.6" stroke-linecap="round"/>
+      <line x1="104.5" y1="312.5" x2="111.5" y2="319.5" stroke="#2d3643" stroke-width="1.7" stroke-linecap="round"/>
+      <line x1="111.5" y1="312.5" x2="104.5" y2="319.5" stroke="#2d3643" stroke-width="1.7" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

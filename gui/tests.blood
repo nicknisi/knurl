@@ -235,22 +235,39 @@ test "visual diagrams stay within canvas stroke/triangle budgets and hit-test ac
     let dev = Device {}
     dev.profiles[0].rows.push(Binding { input: "back", action: "mod+leftbracket" })
     dev.profiles[0].rows.push(Binding { input: "gesture", action: "mod+tab" })
-    let c_mx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 468.0, 436.0), 0u64)
+    let c_mx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 496.0, 436.0), 0u64)
     paint_mx4(mut c_mx, dev, "gesture")
-    assert c_mx.dropped() == 0u64 && c_mx.len() > 20u64 && c_mx.tri_len() > 20u64
+    assert c_mx.dropped() == 0u64 && c_mx.len() > 15u64
 
-    let c_au = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 468.0, 320.0), 0u64)
+    let c_au = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 496.0, 380.0), 0u64)
     paint_au05(mut c_au, dev, "voice")
-    assert c_au.dropped() == 0u64 && c_au.len() > 10u64 && c_au.tri_len() > 5u64
+    assert c_au.dropped() == 0u64 && c_au.len() > 10u64
 
-    assert (hit_mx4(244.0 - 148.0, 125.0, "back") ?? "") == "middle"
-    assert (hit_mx4(244.0 - 148.0, 125.0, "middle") ?? "") == "wheelup"
-    assert (hit_mx4(182.0 - 148.0, 248.0, "back") ?? "") == "actions"
-    assert (hit_mx4(179.0 - 148.0, 294.0, "back") ?? "") == "gesture"
-    assert (hit_au05(200.0 - 148.0, 128.0, "enter") ?? "") == "voice"
-    assert (hit_au05(266.0 - 148.0, 172.0, "voice") ?? "") == "ctrl+rightbracket"
-    assert (hit_au05(288.0 - 148.0, 172.0, "voice") ?? "") == "wheelup"
-    assert (hit_au05(288.0 - 148.0, 172.0, "wheelup") ?? "") == "wheeldown"
+    assert (hit_mx4(118.0, 115.0, "back") ?? "") == "middle"
+    assert (hit_mx4(118.0, 115.0, "middle") ?? "") == "wheelup"
+    assert (hit_mx4(61.0, 144.0, "back") ?? "") == "gesture"
+    assert (hit_mx4(73.0, 185.0, "back") ?? "") == "thumbleft"
+    assert (hit_mx4(58.0, 176.0, "back") ?? "") == "forward"
+    assert (hit_mx4(58.0, 203.0, "forward") ?? "") == "back"
+    assert (hit_mx4(53.0, 264.0, "back") ?? "") == "actions"
+    assert (hit_au05(108.0, 118.0, "voice") ?? "") == "ctrl+rightbracket"
+    assert (hit_au05(138.0, 118.0, "voice") ?? "") == "wheelup"
+    assert (hit_au05(138.0, 118.0, "wheelup") ?? "") == "wheeldown"
+    assert (hit_au05(108.0, 197.0, "enter") ?? "") == "voice"
+    assert (hit_au05(108.0, 256.0, "voice") ?? "") == "enter"
+    assert (hit_au05(108.0, 316.0, "voice") ?? "") == "ctrl+c"
+
+    // Verify embedded QOI hardware assets decode cleanly to exact RGBA dimensions.
+    provide { DeviceAssets } {
+        for id in [0u32, 1u32] {
+            let w = DeviceAssets.width(id).to_u64()
+            let h = DeviceAssets.height(id).to_u64()
+            assert w > 0u64 && h > 0u64
+            let rgba = Vec.filled<u8>(w * h * 4u64, 0u8)
+            let got = DeviceAssets.decode(id, mut rgba)
+            assert got.to_u64() == rgba.len()
+        }
+    }
 }
 
 test "light action builder and custom AU05 chords update draft cleanly" {
@@ -296,7 +313,7 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         std.sys.write_text(path, r#"{"mx4":{"keys":{"back":"mod+leftbracket","gesture":"mod+tab"},"apps":{"firefox":{"back":"alt+left"}}},"au05":{"keys":{"voice":"fn"}}}"#)?
         let s = start(path)
         update(mut s, .Select { device: 1 })
-        let w = ui.Scene.open<Msg>(512u64, 1060.0, 700.0)
+        let w = ui.Scene.open<Msg>(512u64, 1080.0, 700.0)
         w.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -307,7 +324,7 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         let insp = rect_of(w, ws.child("inspector-pane"))
         assert prof.x + prof.w < stage_pane.x
         assert stage_pane.x + stage_pane.w < insp.x
-        assert insp.x + insp.w <= 1060.0
+        assert insp.x + insp.w <= 1080.0
         assert stage_pane.y + stage_pane.h <= 700.0
 
         // Verify MX4 hotspot cards align to canvas leader-line Y endpoints.
@@ -318,7 +335,7 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
 
         let left = stage.child("mx4-rails").child("left-rail")
         let right = stage.child("mx4-rails").child("right-rail")
-        let lkeys = ["thumb", "forward", "back", "actions", "gesture"]
+        let lkeys = ["gesture", "thumb", "forward", "back", "actions"]
         let ly: Vec<f32> = [76.0, 146.0, 216.0, 286.0, 356.0]
         for i in 0..lkeys.len() {
             let r = rect_of(w, left.child(lkeys[i]))
@@ -341,9 +358,9 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         assert s.mx_control == "gesture"
         assert w.slab.shown.find(ws.child("inspector-pane").child("gesture-pad")).is_some()
 
-        // Click directly on Actions Ring inside the mouse graphic area.
-        let ax = sr.x + 181.0
-        let ay = sr.y + 248.0
+        // Click directly on Actions Ring inside the mouse graphic area (svg 53, 264 -> stage 193, 264).
+        let ax = sr.x + 193.0
+        let ay = sr.y + 264.0
         w.input_with(mut s, .Down { x: ax, y: ay }, draw, test_on_msg)
         w.input_with(mut s, .Up { x: ax, y: ay }, draw, test_on_msg)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -369,7 +386,7 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         let sp_app = rect_of(w, ws.child("stage-pane"))
         assert sr_app.y + sr_app.h <= sp_app.y + sp_app.h
 
-        // Switch to AU05 tab: verify AU05 hotspot cards align to canvas leader lines.
+        // Switch to AU05 tab: verify AU05 hotspot cards align to straight key leaders and knob leaders.
         ui.dispatch_with(mut w, mut s, .Select { device: 0 }, draw, test_on_msg)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         let au = ws.child("stage-pane").child("au05-wrap").child("au05-stage")
@@ -377,13 +394,13 @@ test "live ui.Scene layout aligns every leader line, handles canvas clicks, and 
         let aul = au.child("au05-rails").child("left-rail")
         let auright = au.child("au05-rails").child("right-rail")
         let aul_keys = ["voice", "enter", "cancel"]
-        let aul_y: Vec<f32> = [94.0, 166.0, 238.0]
+        let aul_y: Vec<f32> = [196.0, 256.0, 316.0]
         for i in 0..aul_keys.len() {
             let r = rect_of(w, aul.child(aul_keys[i]))
             assert near((r.y - aur.y) + r.h * 0.5, aul_y[i])
         }
         let aur_keys = ["knob-press", "knob-turn"]
-        let aur_y: Vec<f32> = [128.0, 204.0]
+        let aur_y: Vec<f32> = [82.0, 154.0]
         for i in 0..aur_keys.len() {
             let r = rect_of(w, auright.child(aur_keys[i]))
             assert near((r.y - aur.y) + r.h * 0.5, aur_y[i])
