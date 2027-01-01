@@ -406,6 +406,33 @@ test "pick a control from its label or the picture, then record a shortcut" {
     }
 }
 
+test "wheel direction choices save Natural and Standard independently and allow no override" {
+    let s = Editor { path: "/config.json", device: 1 }
+    assert direction_values(s, false)[1] == "true"
+    s.native_natural = true
+    assert direction_values(s, false)[1] == "false" && direction_values(s, true)[1] == "false"
+    s.cfg.settings[9] = "true"
+    assert direction_values(s, false)[1] == "true" && direction_values(s, true)[1] == "false"
+    s.cfg.settings[9] = ""
+    s.cfg.settings[10] = "48"
+    s.cfg.settings[11] = "75"
+    let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let rows = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("direction").child("rows")
+    for pair in [("inv-wheel", "opt-1"), ("inv-thumb", "opt-2")] {
+        let r = rect_of(w, rows.child(pair.0).child("choice").child(pair.1))
+        press(mut w, mut s, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+    let saved = parse(render(s.cfg)?)?
+    assert saved.settings[4] == "true" && saved.settings[5] == "false"
+    let reset = rect_of(w, rows.child("inv-wheel").child("choice").child("opt-0"))
+    press(mut w, mut s, reset.x + reset.w * 0.5, reset.y + reset.h * 0.5)
+    let again = parse(render(s.cfg)?)?
+    assert !again.devices[1].fields.contains("invert_wheel") && again.settings[5] == "false"
+}
+
 test "a slider lands where it was clicked and can be left unchanged again" {
     let s = Editor { path: "/config.json", device: 1 }
     let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)

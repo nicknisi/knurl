@@ -33,13 +33,22 @@ static const char NARWHAL[] =
     "'/></svg>";
 
 // Keep the editor and the video session out of the menu process.
-@interface KnurlMenu : NSObject <NSApplicationDelegate>
+@interface KnurlMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property NSStatusItem *item;
-@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager;
-@property NSString *bin, *config;
+@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager, *restart, *version;
+@property NSString *bin, *config, *runningBuild;
 @property NSTask *session, *editor, *extTask;
 @property NSMutableData *pending, *errPending;
+@property BOOL restarting;
 @end
+
+static NSString *buildLabel(NSDictionary *info) {
+    NSString *version = info[@"CFBundleShortVersionString"];
+    NSString *build = info[@"CFBundleVersion"];
+    if (!version.length) return nil;
+    return build.length && ![version isEqual:build] ?
+        [NSString stringWithFormat:@"%@ (%@)", version, build] : version;
+}
 
 @implementation KnurlMenu
 - (NSMenuItem *)add:(NSString *)label action:(SEL)action {
@@ -104,8 +113,58 @@ static const char NARWHAL[] =
     }
 }
 
+- (NSString *)installedBuild {
+    // NSBundle caches the old plist when Homebrew replaces a running app.
+    NSString *path = [self.bin.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Info.plist"];
+    return buildLabel([NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:path] error:NULL]);
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    NSString *installed = [self installedBuild];
+    self.version.title = [NSString stringWithFormat:@"Running: Knurl %@", self.runningBuild];
+    self.restart.title = !installed ? @"Restart unavailable: app missing" :
+        [installed isEqual:self.runningBuild] ? @"Restart Knurl" :
+        [NSString stringWithFormat:@"Restart into Knurl %@", installed];
+    self.restart.enabled = installed != nil && !self.restarting;
+}
+
+- (void)relaunch {
+    NSWorkspaceOpenConfiguration *options = NSWorkspaceOpenConfiguration.configuration;
+    options.createsNewApplicationInstance = YES;
+    options.arguments = @[@"menu", self.config];
+    NSURL *url = [NSURL fileURLWithPath:self.bin.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent];
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:options
+        completionHandler:^(NSRunningApplication *app, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (app) { [NSApp terminate:nil]; return; }
+                self.restarting = NO;
+                self.item.button.enabled = YES;
+                [self alert:@"Knurl couldn't restart" message:error.localizedDescription ?: @"Check the installed app, then try Start Manager."];
+            });
+        }];
+}
+
+- (void)restartKnurl:(id)sender {
+    if (self.restarting) return;
+    if (self.editor.running || self.extTask.running) {
+        [self alert:@"Before restarting Knurl" message:self.editor.running ?
+            @"Save any edits and close Settings, then restart Knurl." :
+            @"Finish camera extension setup before restarting Knurl."];
+        return;
+    }
+    if (![self installedBuild]) {
+        [self alert:@"Knurl app not found" message:@"Reinstall Knurl, then reopen it. Your settings are stored separately."];
+        return;
+    }
+    self.restarting = YES;
+    self.item.button.enabled = NO;
+    // The manager restores the wheels and releases its lock before the next launch.
+    if (!self.session) [self relaunch];
+    else if (self.session.running) [self.session terminate];
+}
+
 - (void)start {
-    if (self.session.running) return;
+    if (self.session || self.restarting) return;
     NSTask *task = [self task:@"knurl" args:@[@"session", self.config]];
     self.session = task;
     self.pending = [NSMutableData data];
@@ -137,6 +196,7 @@ static const char NARWHAL[] =
             self.au.title = @"Manager stopped";
             self.camera.title = @"Camera: off";
             self.mx.title = @"Inputs: inactive";
+            if (self.restarting) { [self relaunch]; return; }
             if (finished.terminationStatus != 0 && finished.terminationReason == NSTaskTerminationReasonExit) {
                 NSString *detail = [[NSString alloc] initWithData:self.errPending encoding:NSUTF8StringEncoding];
                 detail = [detail stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -158,6 +218,7 @@ static const char NARWHAL[] =
 
 - (void)toggleManager:(id)sender {
     if (self.session.running) [self.session terminate];
+    else if (![[self installedBuild] isEqual:self.runningBuild]) [self restartKnurl:sender];
     else [self start];
 }
 
@@ -242,6 +303,8 @@ static const char NARWHAL[] =
     self.item.button.toolTip = @"Knurl";
     self.item.menu = [NSMenu new];
     self.item.menu.autoenablesItems = NO;
+    self.runningBuild = buildLabel(NSBundle.mainBundle.infoDictionary) ?: @"unknown";
+    self.version = [self add:@"" action:NULL];
     self.au = [self add:@"AU05: inactive" action:NULL];
     self.mx = [self add:@"MX Master 4: inactive" action:NULL];
     self.camera = [self add:@"Camera: off" action:NULL];
@@ -254,6 +317,9 @@ static const char NARWHAL[] =
     [self.item.menu addItem:NSMenuItem.separatorItem];
     [self add:@"Open Settings…" action:@selector(settings:)].keyEquivalent = @",";
     self.manager = [self add:@"Start Manager" action:@selector(toggleManager:)];
+    self.restart = [self add:@"Restart Knurl" action:@selector(restartKnurl:)];
+    self.item.menu.delegate = self;
+    [self menuNeedsUpdate:self.item.menu];
     self.login = [self add:@"Start at Login" action:@selector(startup:)];
     self.login.enabled = NO;
     [self command:@[@"login", @"status"] done:^(BOOL ok, NSString *text) {

@@ -314,7 +314,8 @@ bool kn_send(int32_t event) {
     return write(fd, events, sizeof(events)) == sizeof(events);
 }
 
-bool kn_scroll(int32_t dx, int32_t dy) {
+bool kn_scroll(int32_t dx, int32_t dy, uint8_t phase) {
+    (void)phase;
     if (mouse < 0 || (!dx && !dy)) return true;
     struct input_event events[3];
     size_t n = 0;

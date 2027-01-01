@@ -72,6 +72,7 @@ test: all
 	case "$$(uname)" in \
 	  Darwin) clang -Wall -Wextra -Werror tests/fn.m native/job.c -framework AppKit -framework CoreAudio \
 	            -framework IOKit -framework CoreGraphics -o "$$tmp/fn"; "$$tmp/fn"; \
+	        clang -fobjc-arc -Wall -Wextra -Werror tests/menu.m -framework AppKit -o "$$tmp/menu"; "$$tmp/menu" "$$tmp"; \
 	          xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
 	          "$$tmp/frames" ;; \
 	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c; \

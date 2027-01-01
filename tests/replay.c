@@ -56,7 +56,7 @@ bool kn_send(int32_t code) {
     return true;
 }
 
-bool kn_scroll(int32_t dx, int32_t dy) { (void)dx; (void)dy; return true; }
+bool kn_scroll(int32_t dx, int32_t dy, uint8_t phase) { (void)dx; (void)dy; (void)phase; return true; }
 bool kn_mission_control(void) { return true; }
 
 #ifdef __APPLE__

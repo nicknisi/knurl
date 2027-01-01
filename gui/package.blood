@@ -3,7 +3,11 @@ Package {
     version: "0.8.0" // x-release-please-version
     toolchain: "0.0.28"
     entry: "knurlgui.main"
-    ffi: Ffi { symbols: ["kn_job", "kn_take", "kn_asset_w", "kn_asset_h", "kn_asset_rgba"], common: Link { c_sources: ["generated/job.c", "assets.c"] } }
+    ffi: Ffi {
+        symbols: ["kn_job", "kn_take", "kn_asset_w", "kn_asset_h", "kn_asset_rgba", "kn_natural_scroll"]
+        common: Link { c_sources: ["generated/job.c", "assets.c", "scroll.c"] }
+        macos: Link { frameworks: ["CoreFoundation"] }
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
