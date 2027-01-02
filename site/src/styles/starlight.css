@@ -1,0 +1,54 @@
+/* Starlight documentation theme aligned with Knurl's native graphite palette. */
+:root {
+  --sl-font: "Host Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
+  --sl-color-accent-low: #17302d;
+  --sl-color-accent: #87e3cb;
+  --sl-color-accent-high: #c8f5e9;
+  --sl-color-white: #eef2f7;
+  --sl-color-gray-1: #d4dde9;
+  --sl-color-gray-2: #aab5c5;
+  --sl-color-gray-3: #8593a8;
+  --sl-color-gray-4: #47556b;
+  --sl-color-gray-5: #263041;
+  --sl-color-gray-6: #171e2a;
+  --sl-color-black: #10151e;
+  --sl-color-bg-nav: #0b0f16;
+  --sl-color-bg-sidebar: #0b0f16;
+  --sl-color-bg-inline-code: #171e2a;
+  --sl-color-hairline-light: #263041;
+  --sl-color-hairline-shade: #171e2a;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d6f4ec;
+  --sl-color-accent: #137864;
+  --sl-color-accent-high: #0d4b3f;
+  --sl-color-white: #10151e;
+  --sl-color-gray-1: #1f2836;
+  --sl-color-gray-2: #3b485c;
+  --sl-color-gray-3: #5b697e;
+  --sl-color-gray-4: #99a6b8;
+  --sl-color-gray-5: #d9e0ea;
+  --sl-color-gray-6: #eef2f7;
+  --sl-color-gray-7: #f6f8fb;
+  --sl-color-black: #ffffff;
+  --sl-color-bg-nav: #f6f8fb;
+  --sl-color-bg-sidebar: #f6f8fb;
+  --sl-color-bg-inline-code: #eef2f7;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  letter-spacing: -0.025em;
+}
+
+.sl-markdown-content code {
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
+.site-title img {
+  height: 1.55rem;
+  width: auto;
+}

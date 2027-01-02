@@ -1,0 +1,871 @@
+---
+import '../styles/landing.css';
+import {
+  FALLBACK_TAG,
+  FALLBACK_VERSION,
+  LATEST_API_URL,
+  LATEST_RELEASE_URL,
+  REPO_URL,
+  fallbackAssets,
+} from '../data/release';
+
+const assets = fallbackAssets();
+const siteUrl = Astro.site?.toString().replace(/\/$/, '') ?? 'https://knurl.nisi.dev';
+const installUrl = `${siteUrl}/install.sh`;
+const installCmd = `curl -fsSL ${installUrl} | sh`;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Knurl - Desk peripheral manager for macOS and Linux</title>
+    <meta
+      name="description"
+      content="Configure Ulanzi AU05 Vibe Key, Logitech MX Master 4, Elgato Key Lights, and Knurl Camera from one local JSON file."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Host+Grotesk:wght@400;500&display=swap"
+    />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="nav-wrap">
+      <nav class="nav-pill" aria-label="Primary">
+        <a class="nav-brand" href="/" aria-label="Knurl home">
+          <img src="/brand/logo-dark.svg" alt="Knurl" width="112" height="24" />
+        </a>
+        <ul class="nav-links">
+          <li><a href="#devices">Devices</a></li>
+          <li><a href="#download">Download</a></li>
+          <li><a href="/docs/">Documentation</a></li>
+          <li><a href={REPO_URL}>GitHub</a></li>
+        </ul>
+        <div class="nav-actions">
+          <a class="nav-mobile-docs" href="/docs/">Docs</a>
+          <a
+            class="btn btn--primary btn--compact"
+            href={assets.appZip}
+            data-mac-download
+            data-mac-label="compact"
+          >
+            Download
+          </a>
+        </div>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container hero__grid">
+          <div class="hero__copy">
+            <h1 class="hero__title">One manager for your desk hardware.</h1>
+            <p class="lead">
+              Keypad, mouse, Key Lights, and virtual camera from one local JSON file.
+            </p>
+            <div class="hero__actions">
+              <a
+                class="btn btn--primary"
+                href={assets.appZip}
+                data-mac-download
+                data-mac-label="full"
+              >
+                Download for macOS
+              </a>
+              <a class="btn" href="/docs/">Read the docs</a>
+            </div>
+            <div class="hero__install-wrap">
+              <div class="install-bar">
+                <code class="install-bar__cmd" data-install-cmd>
+                  <span class="install-bar__prompt" aria-hidden="true">$</span>{installCmd}
+                </code>
+                <button
+                  class="btn btn--compact"
+                  type="button"
+                  data-copy-install
+                >
+                  Copy
+                </button>
+              </div>
+              <p class="install-bar__status" role="status" aria-live="polite" data-copy-status></p>
+            </div>
+          </div>
+
+          <div class="panel bench">
+            <div class="bench__stage">
+              <figure class="bench__device">
+                <img
+                  src="/devices/au05.svg"
+                  alt="Ulanzi AU05 Vibe Key keypad and rotary dial"
+                  width="216"
+                  height="380"
+                  fetchpriority="high"
+                />
+                <figcaption>Ulanzi AU05</figcaption>
+              </figure>
+              <figure class="bench__device">
+                <img
+                  src="/devices/mx4.svg"
+                  alt="Logitech MX Master 4 Bluetooth mouse"
+                  width="216"
+                  height="436"
+                  fetchpriority="high"
+                />
+                <figcaption>MX Master 4</figcaption>
+              </figure>
+            </div>
+            <div class="bench__meta">
+              <div class="bench__cell">
+                <span class="bench__key">Release</span>
+                <span class="bench__val" data-release-tag>{FALLBACK_TAG}</span>
+              </div>
+              <div class="bench__cell">
+                <span class="bench__key">Targets</span>
+                <span class="bench__val">macOS / Linux</span>
+              </div>
+              <div class="bench__cell">
+                <span class="bench__key">Config</span>
+                <span class="bench__val">config.json</span>
+              </div>
+              <div class="bench__cell">
+                <span class="bench__key">Written in</span>
+                <span class="bench__val">Blood 0.0.28</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="diff-heading">
+        <div class="container">
+          <div class="section__head section__head--controls">
+            <div class="section__head-stack">
+              <h2 id="diff-heading">Four vendor apps, replaced by one binary.</h2>
+              <p class="lead">
+                No browser runtime, cloud account, or background light daemon.
+              </p>
+            </div>
+            <div class="seg" role="tablist" aria-label="Operating system comparison">
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="diff-tab-mac"
+                aria-selected="true"
+                aria-controls="diff-panel-mac"
+              >
+                macOS
+              </button>
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="diff-tab-linux"
+                aria-selected="false"
+                aria-controls="diff-panel-linux"
+                tabindex="-1"
+              >
+                Linux
+              </button>
+            </div>
+          </div>
+
+          <div class="panel" role="tabpanel" id="diff-panel-mac" aria-labelledby="diff-tab-mac">
+            <div class="diff__bar">
+              <span class="diff__title">macOS 15+ on Apple Silicon</span>
+              <span class="diff__caption measured">Knurl.app + knurl + knurl-gui</span>
+            </div>
+            <div class="diff__table-wrap">
+              <table class="diff__table">
+                <thead>
+                  <tr>
+                    <th scope="col">Hardware</th>
+                    <th scope="col">Vendor stack</th>
+                    <th scope="col">With Knurl</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="diff__scope">MX Master 4</td>
+                    <td class="diff__before"><del>Logi Options+ agent and account</del></td>
+                    <td class="diff__after">Bluetooth HID++ 2.0, DPI, SmartShift, smooth scroll, haptics</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">AU05 Vibe Key</td>
+                    <td class="diff__before"><del>macOS drops K1 voice report</del></td>
+                    <td class="diff__after">IOKit capture for hold-to-talk Fn, dial, chords, mic switch</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">Key Lights</td>
+                    <td class="diff__before"><del>Always-running Control Center</del></td>
+                    <td class="diff__after">On-demand Bonjour HTTP via CLI, GUI sliders, button binds</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">Virtual Camera</td>
+                    <td class="diff__before"><del>Re-picking USB cams per call</del></td>
+                    <td class="diff__after">Core Media I/O failover, 60 fps, overlays, LUTs, face tracking</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div
+            class="panel"
+            role="tabpanel"
+            id="diff-panel-linux"
+            aria-labelledby="diff-tab-linux"
+            hidden
+          >
+            <div class="diff__bar">
+              <span class="diff__title">Linux x86-64 and ARM64</span>
+              <span class="diff__caption measured">knurl + knurl-gui + knurl-camera + knurl-tray</span>
+            </div>
+            <div class="diff__table-wrap">
+              <table class="diff__table">
+                <thead>
+                  <tr>
+                    <th scope="col">Hardware</th>
+                    <th scope="col">Typical setup</th>
+                    <th scope="col">With Knurl</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="diff__scope">MX Master 4</td>
+                    <td class="diff__before"><del>No official Linux vendor app</del></td>
+                    <td class="diff__after">Bluetooth hidraw HID++ 2.0, uinput, X11 and Wayland profiles</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">AU05 Vibe Key</td>
+                    <td class="diff__before"><del>evdev scripts miss K1 report</del></td>
+                    <td class="diff__after">evdev + hidraw capture, udev uaccess, pactl mic switch</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">Key Lights</td>
+                    <td class="diff__before"><del>Manual IPs and ad-hoc curl</del></td>
+                    <td class="diff__after">Avahi discovery, serial verification, piped JSON output</td>
+                  </tr>
+                  <tr>
+                    <td class="diff__scope">Virtual Camera</td>
+                    <td class="diff__before"><del>Feeds drop when USB unplugs</del></td>
+                    <td class="diff__after">v4l2loopback bridge with priority failover and idle shutdown</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section--wide-gap" id="devices" aria-labelledby="devices-heading">
+        <div class="container">
+          <div class="section__head section__head--controls">
+            <div class="section__head-stack">
+              <h2 id="devices-heading">Built for the hardware on your desk.</h2>
+              <p class="lead">
+                Inspect each device profile, CLI workflow, and native editor view.
+              </p>
+            </div>
+            <div class="seg" role="tablist" aria-label="Supported devices">
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="dev-tab-au05"
+                aria-selected="true"
+                aria-controls="dev-panel-au05"
+              >
+                AU05 Vibe Key
+              </button>
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="dev-tab-mx4"
+                aria-selected="false"
+                aria-controls="dev-panel-mx4"
+                tabindex="-1"
+              >
+                MX Master 4
+              </button>
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="dev-tab-lights"
+                aria-selected="false"
+                aria-controls="dev-panel-lights"
+                tabindex="-1"
+              >
+                Key Lights
+              </button>
+              <button
+                class="seg__tab"
+                role="tab"
+                type="button"
+                id="dev-tab-camera"
+                aria-selected="false"
+                aria-controls="dev-panel-camera"
+                tabindex="-1"
+              >
+                Knurl Camera
+              </button>
+            </div>
+          </div>
+
+          <div
+            class="panels device-panel"
+            role="tabpanel"
+            id="dev-panel-au05"
+            aria-labelledby="dev-tab-au05"
+          >
+            <div class="device-panel__visual">
+              <img
+                src="/devices/au05.svg"
+                alt="Ulanzi AU05 Vibe Key hardware diagram"
+                width="216"
+                height="380"
+              />
+            </div>
+            <div class="device-panel__body">
+              <div class="device-panel__copy">
+                <h3>Ulanzi AU05 Vibe Key</h3>
+                <p class="body-copy">
+                  Captures the USB receiver directly, including the K1 voice report. Map hold-to-talk Fn, dial actions, chords, light toggles, and per-app overrides.
+                </p>
+                <dl class="spec-list">
+                  <div>
+                    <dt>USB receiver</dt>
+                    <dd class="measured">fff1:00dd</dd>
+                  </div>
+                  <div>
+                    <dt>Microphone switch</dt>
+                    <dd class="measured">knurl mic</dd>
+                  </div>
+                  <div>
+                    <dt>Input inspection</dt>
+                    <dd class="measured">knurl monitor au05</dd>
+                  </div>
+                  <div>
+                    <dt>Default K1 binding</dt>
+                    <dd class="measured">voice -&gt; fn</dd>
+                  </div>
+                </dl>
+              </div>
+              <div>
+                <a class="link-inline" href="/docs/devices/au05/">Open AU05 Vibe Key guide</a>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="panels device-panel"
+            role="tabpanel"
+            id="dev-panel-mx4"
+            aria-labelledby="dev-tab-mx4"
+            hidden
+          >
+            <div class="device-panel__visual">
+              <img
+                src="/devices/mx4.svg"
+                alt="Logitech MX Master 4 hardware diagram"
+                width="216"
+                height="436"
+              />
+            </div>
+            <div class="device-panel__body">
+              <div class="device-panel__copy">
+                <h3>Logitech MX Master 4</h3>
+                <p class="body-copy">
+                  Talks HID++ 2.0 over Bluetooth without Options+. Tune DPI, SmartShift, ratchet torque, smooth scroll, thumb swipes, gestures, and 15 haptic waveforms.
+                </p>
+                <dl class="spec-list">
+                  <div>
+                    <dt>Bluetooth HID</dt>
+                    <dd class="measured">046d:b042 / 046d:b048</dd>
+                  </div>
+                  <div>
+                    <dt>Sensor range</dt>
+                    <dd class="measured">200 to 8000 DPI</dd>
+                  </div>
+                  <div>
+                    <dt>Diagnostics</dt>
+                    <dd class="measured">knurl probe</dd>
+                  </div>
+                  <div>
+                    <dt>Haptic waveforms</dt>
+                    <dd class="measured">knurl haptic sharp</dd>
+                  </div>
+                </dl>
+              </div>
+              <div>
+                <a class="link-inline" href="/docs/devices/mx-master-4/">Open MX Master 4 guide</a>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="panels device-panel"
+            role="tabpanel"
+            id="dev-panel-lights"
+            aria-labelledby="dev-tab-lights"
+            hidden
+          >
+            <div class="device-panel__visual">
+              <pre class="device-panel__code"><code>$ knurl lights
+left    on   60%  4500 K
+right   on   55%  4500 K
+
+$ knurl lights toggle
+$ knurl lights left brightness 70
+$ knurl lights temperature 5000</code></pre>
+            </div>
+            <div class="device-panel__body">
+              <div class="device-panel__copy">
+                <h3>Elgato Key Lights</h3>
+                <p class="body-copy">
+                  Discovers panels over local mDNS on demand with zero idle polling. Verifies hardware serials before writes and emits JSON when piped.
+                </p>
+                <dl class="spec-list">
+                  <div>
+                    <dt>Discovery</dt>
+                    <dd class="measured">_elg._tcp (Bonjour / Avahi)</dd>
+                  </div>
+                  <div>
+                    <dt>Temperature range</dt>
+                    <dd class="measured">2900 to 7000 K</dd>
+                  </div>
+                  <div>
+                    <dt>Button bindings</dt>
+                    <dd class="measured">light:all:toggle</dd>
+                  </div>
+                  <div>
+                    <dt>Max aliases</dt>
+                    <dd class="measured">Up to 8 panels</dd>
+                  </div>
+                </dl>
+              </div>
+              <div>
+                <a class="link-inline" href="/docs/devices/key-lights/">Open Key Lights guide</a>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="panels device-panel"
+            role="tabpanel"
+            id="dev-panel-camera"
+            aria-labelledby="dev-tab-camera"
+            hidden
+          >
+            <div class="device-panel__visual">
+              <pre class="device-panel__code"><code>$ knurl camera use "Desk Camera" "Laptop"
+$ knurl camera fallback on
+$ knurl camera scene main
+$ knurl camera overlay toggle logo
+$ knurl camera on</code></pre>
+            </div>
+            <div class="device-panel__body">
+              <div class="device-panel__copy">
+                <h3>Knurl Camera and Scene Studio</h3>
+                <p class="body-copy">
+                  Holds one virtual camera in call apps while failing over physical webcams automatically. macOS adds live preview, draggable overlays, blur, LUTs, UVC controls, and face tracking.
+                </p>
+                <dl class="spec-list">
+                  <div>
+                    <dt>Output modes</dt>
+                    <dd class="measured">720p, 1080p, 4K (30 / 60 fps)</dd>
+                  </div>
+                  <div>
+                    <dt>macOS backend</dt>
+                    <dd class="measured">Core Media I/O Extension</dd>
+                  </div>
+                  <div>
+                    <dt>Linux backend</dt>
+                    <dd class="measured">v4l2loopback</dd>
+                  </div>
+                  <div>
+                    <dt>Framing modes</dt>
+                    <dd class="measured">manual, follow, auto</dd>
+                  </div>
+                </dl>
+              </div>
+              <div>
+                <a class="link-inline" href="/docs/camera/">Open Knurl Camera guide</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section--wide-gap" id="download" aria-labelledby="download-heading">
+        <div class="container">
+          <div class="section__head">
+            <h2 id="download-heading">Install on macOS or Linux.</h2>
+            <p class="lead">
+              Every release is checksummed in SHA256SUMS. Signed macOS builds bundle the app, CLI, editor, and Camera Extension.
+            </p>
+          </div>
+
+          <div class="panel">
+            <div class="dl-table-wrap">
+              <table class="dl-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Platform</th>
+                    <th scope="col">Package or command</th>
+                    <th scope="col">Notes</th>
+                    <th scope="col">Download</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="dl-table__platform">macOS 15+ (Apple Silicon)</td>
+                    <td class="dl-table__cmd" data-asset-name="mac-primary">Knurl.app.zip / Knurl.dmg</td>
+                    <td class="dl-table__note">Signed app, CLI, editor, Camera Extension</td>
+                    <td class="dl-table__action">
+                      <a
+                        class="link-inline"
+                        href={assets.appZip}
+                        data-mac-download
+                        data-mac-label="asset"
+                      >
+                        Download macOS app
+                      </a>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="dl-table__platform">Install script</td>
+                    <td class="dl-table__cmd" data-install-cmd-plain>{installCmd}</td>
+                    <td class="dl-table__note">Verifies SHA256SUMS and codesign</td>
+                    <td class="dl-table__action">
+                      <a class="link-inline" href="/install.sh">Inspect install.sh</a>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="dl-table__platform">Homebrew (macOS)</td>
+                    <td class="dl-table__cmd">brew install --cask nicknisi/tap/knurl</td>
+                    <td class="dl-table__note">Signed cask (formula also available)</td>
+                    <td class="dl-table__action">
+                      <a class="link-inline" href="/docs/installation/#homebrew-macos">Homebrew setup</a>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="dl-table__platform">Ubuntu / Debian</td>
+                    <td class="dl-table__cmd" data-asset-label="deb">knurl_{FALLBACK_VERSION}_amd64.deb</td>
+                    <td class="dl-table__note">glibc 2.36+ CLI, 2.38+ editor</td>
+                    <td class="dl-table__action">
+                      <a class="link-inline" href={assets.debAmd64} data-asset-href="deb-amd64">amd64</a>
+                      {' / '}
+                      <a class="link-inline" href={assets.debArm64} data-asset-href="deb-arm64">arm64</a>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="dl-table__platform">Arch Linux</td>
+                    <td class="dl-table__cmd" data-asset-label="arch">knurl-bin-{FALLBACK_VERSION}-1-x86_64.pkg.tar.zst</td>
+                    <td class="dl-table__note">pacman package and AUR recipe</td>
+                    <td class="dl-table__action">
+                      <a class="link-inline" href={assets.archPkg} data-asset-href="arch">Download pkg</a>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="dl-table__platform">Tarballs &amp; mise</td>
+                    <td class="dl-table__cmd">mise use -g github:nicknisi/knurl@latest</td>
+                    <td class="dl-table__note">Bundles libwgpu_native.so on Linux</td>
+                    <td class="dl-table__action">
+                      <a class="link-inline" href={assets.linuxX64Tar} data-asset-href="linux-x64">x86_64</a>
+                      {' / '}
+                      <a class="link-inline" href={assets.linuxArm64Tar} data-asset-href="linux-arm64">arm64</a>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="dl-table__footer">
+              <span>
+                Verify checksums against <code class="measured">SHA256SUMS</code>.
+              </span>
+              <span class="dl-table__links">
+                <a class="link-inline" href={assets.sha256sums} data-asset-href="sha256sums">SHA256SUMS</a>
+                <a class="link-inline" href={LATEST_RELEASE_URL} data-release-link>All release assets</a>
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section--wide-gap" aria-labelledby="config-heading">
+        <div class="container config-split">
+          <div class="config-split__facts">
+            <h2 id="config-heading">One JSON file, live reloaded.</h2>
+            <p class="lead">
+              The daemon, native editor, menu bar app, and camera worker all share one file.
+            </p>
+            <ul class="fact-rows">
+              <li>
+                <strong>Follows dotfile symlinks</strong>
+                <span>Atomic saves preserve symlinks and warn on external conflicts.</span>
+              </li>
+              <li>
+                <strong>Explicit first-time setup</strong>
+                <span>Prompts before managing new hardware; scripted configs stay deterministic.</span>
+              </li>
+              <li>
+                <strong>Offline check and in-app updates</strong>
+                <span>Validate bindings with knurl check or update signed macOS builds from the menu bar.</span>
+              </li>
+            </ul>
+            <div>
+              <a class="link-inline" href="/docs/reference/config/">Read the configuration schema</a>
+            </div>
+          </div>
+
+          <div class="code-frame">
+            <div class="code-frame__head">
+              <span class="code-frame__path">~/.config/knurl/config.json</span>
+              <span class="code-frame__tag">Validated by knurl check</span>
+            </div>
+            <pre><code>{`{
+  "au05": {
+    "keys": {
+      "voice": "fn",
+      "ctrl+rightbracket": "light:all:toggle",
+      "wheelup": "wheelup",
+      "wheeldown": "wheeldown"
+    }
+  },
+  "mx4": {
+    "keys": {
+      "back": "mod+leftbracket",
+      "forward": "mod+rightbracket",
+      "actions": "camera:scene:next",
+      "gesture": "mod+tab"
+    },
+    "dpi": 1600,
+    "smartshift": 20,
+    "smooth_scroll": true,
+    "haptics": 50
+  }
+}`}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="close-band" aria-labelledby="close-heading">
+        <div class="container close-band__grid">
+          <div class="close-band__copy">
+            <h2 id="close-heading">Ready to wire up your desk.</h2>
+            <p class="lead">
+              Download the macOS app or run the verified install script, then start with knurl run.
+            </p>
+            <div class="close-band__actions">
+              <a
+                class="btn btn--primary"
+                href={assets.appZip}
+                data-mac-download
+                data-mac-label="full"
+              >
+                Download for macOS
+              </a>
+              <a class="btn" href="/docs/quick-start/">Quick start guide</a>
+            </div>
+          </div>
+
+          <div class="code-frame">
+            <div class="code-frame__head">
+              <span class="code-frame__path">Terminal</span>
+              <span class="code-frame__tag">First run</span>
+            </div>
+            <pre><code data-quickstart-snippet>{`$ ${installCmd}
+$ knurl --version
+$ knurl check
+$ knurl run`}</code></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer__mast">
+        <img
+          class="footer__logo"
+          src="/brand/logo-dark.svg"
+          alt="Knurl"
+          width="240"
+          height="52"
+        />
+        <div class="footer__row">
+          <ul class="footer__links">
+            <li><a href="/docs/">Documentation</a></li>
+            <li><a href="/docs/installation/">Installation</a></li>
+            <li><a href="/docs/reference/cli/">CLI Reference</a></li>
+            <li><a href="/install.sh">install.sh</a></li>
+            <li><a href={LATEST_RELEASE_URL}>Releases</a></li>
+            <li><a href={REPO_URL}>Source on GitHub</a></li>
+            <li><a href="https://blood-lang.org/">Blood</a></li>
+          </ul>
+          <p class="footer__meta">
+            Open-source peripheral manager for macOS and Linux.
+          </p>
+        </div>
+      </div>
+    </footer>
+
+    <script define:vars={{ LATEST_API_URL, FALLBACK_TAG, FALLBACK_VERSION }}>
+      // Use the live host origin for the copyable install script when served over HTTP(S).
+      const origin =
+        window.location.protocol === 'http:' || window.location.protocol === 'https:'
+          ? window.location.origin
+          : 'https://knurl.nisi.dev';
+      const liveInstallCmd = `curl -fsSL ${origin}/install.sh | sh`;
+
+      document.querySelectorAll('[data-install-cmd]').forEach((el) => {
+        el.innerHTML = `<span class="install-bar__prompt" aria-hidden="true">$</span>${liveInstallCmd}`;
+      });
+      document.querySelectorAll('[data-install-cmd-plain]').forEach((el) => {
+        el.textContent = liveInstallCmd;
+      });
+      document.querySelectorAll('[data-quickstart-snippet]').forEach((el) => {
+        el.textContent = `$ ${liveInstallCmd}\n$ knurl --version\n$ knurl check\n$ knurl run`;
+      });
+
+      // Copy install command button
+      const copyBtn = document.querySelector('[data-copy-install]');
+      const copyStatus = document.querySelector('[data-copy-status]');
+      if (copyBtn && copyStatus) {
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(liveInstallCmd);
+            copyStatus.textContent = 'Copied install command to clipboard.';
+          } catch {
+            copyStatus.textContent = 'Select and copy the command above.';
+          }
+        });
+      }
+
+      // Accessible tablists (diff switcher + device switcher)
+      document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        const activate = (nextTab) => {
+          tabs.forEach((tab) => {
+            const active = tab === nextTab;
+            tab.setAttribute('aria-selected', String(active));
+            tab.tabIndex = active ? 0 : -1;
+            const panelId = tab.getAttribute('aria-controls');
+            const panel = panelId ? document.getElementById(panelId) : null;
+            if (panel) panel.hidden = !active;
+          });
+        };
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener('click', () => activate(tab));
+          tab.addEventListener('keydown', (e) => {
+            let target = null;
+            if (e.key === 'ArrowRight') target = tabs[(idx + 1) % tabs.length];
+            else if (e.key === 'ArrowLeft') target = tabs[(idx - 1 + tabs.length) % tabs.length];
+            else if (e.key === 'Home') target = tabs[0];
+            else if (e.key === 'End') target = tabs[tabs.length - 1];
+            if (target) {
+              e.preventDefault();
+              activate(target);
+              target.focus();
+            }
+          });
+        });
+      });
+
+      // Hydrate latest GitHub Release links (automatically prefers Knurl.dmg once published)
+      const CACHE_KEY = 'knurl:latest-release:v1';
+      const applyRelease = (release) => {
+        if (!release || !release.tag_name || !Array.isArray(release.assets)) return;
+        const tag = release.tag_name;
+        const ver = tag.replace(/^v/, '');
+        const byName = new Map(release.assets.map((a) => [a.name, a]));
+
+        document.querySelectorAll('[data-release-tag]').forEach((el) => {
+          el.textContent = tag;
+        });
+        document.querySelectorAll('[data-release-link]').forEach((el) => {
+          if (release.html_url) el.setAttribute('href', release.html_url);
+        });
+
+        const dmg = byName.get('Knurl.dmg');
+        const appZip = byName.get('Knurl.app.zip');
+        const macAsset = dmg || appZip;
+        if (macAsset) {
+          const isDmg = Boolean(dmg);
+          const sizeMb = macAsset.size ? ` (${(macAsset.size / 1048576).toFixed(1)} MB)` : '';
+          document.querySelectorAll('[data-mac-download]').forEach((el) => {
+            el.setAttribute('href', macAsset.browser_download_url);
+            const mode = el.getAttribute('data-mac-label');
+            if (mode === 'full') {
+              el.textContent = isDmg ? `Download Knurl.dmg` : `Download Knurl.app`;
+            } else if (mode === 'asset') {
+              el.textContent = isDmg ? `Knurl.dmg${sizeMb}` : `Knurl.app.zip${sizeMb}`;
+            } else if (mode === 'compact') {
+              el.textContent = isDmg ? 'Download DMG' : 'Download';
+            }
+          });
+          document.querySelectorAll('[data-asset-name="mac-primary"]').forEach((el) => {
+            el.textContent = macAsset.name;
+          });
+        }
+
+        const bindAsset = (key, filename) => {
+          const asset = byName.get(filename);
+          if (!asset) return;
+          document.querySelectorAll(`[data-asset-href="${key}"]`).forEach((el) => {
+            el.setAttribute('href', asset.browser_download_url);
+          });
+        };
+
+        const debAmd = `knurl_${ver}_amd64.deb`;
+        const debArm = `knurl_${ver}_arm64.deb`;
+        const archPkg = `knurl-bin-${ver}-1-x86_64.pkg.tar.zst`;
+
+        bindAsset('deb-amd64', debAmd);
+        bindAsset('deb-arm64', debArm);
+        bindAsset('arch', archPkg);
+        bindAsset('linux-x64', 'knurl-linux-x86_64.tar.gz');
+        bindAsset('linux-arm64', 'knurl-linux-arm64.tar.gz');
+        bindAsset('sha256sums', 'SHA256SUMS');
+
+        document.querySelectorAll('[data-asset-label="deb"]').forEach((el) => {
+          el.textContent = debAmd;
+        });
+        document.querySelectorAll('[data-asset-label="arch"]').forEach((el) => {
+          el.textContent = archPkg;
+        });
+      };
+
+      const loadRelease = async () => {
+        try {
+          const cached = sessionStorage.getItem(CACHE_KEY);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed && Date.now() - parsed.ts < 600000) {
+              applyRelease(parsed.data);
+              return;
+            }
+          }
+          const res = await fetch(LATEST_API_URL, {
+            headers: { Accept: 'application/vnd.github+json' },
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
+          applyRelease(data);
+        } catch {
+          // Keep static fallback URLs for FALLBACK_TAG / FALLBACK_VERSION.
+        }
+      };
+
+      loadRelease();
+    </script>
+  </body>
+</html>
