@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.0](https://github.com/nicknisi/knurl/compare/v0.12.0...v0.13.0) (2027-01-02)
+
+
+### Features
+
+* add in-app update check/install and open Settings on app launch ([#34](https://github.com/nicknisi/knurl/issues/34)) ([ae10e22](https://github.com/nicknisi/knurl/commit/ae10e223fd9994e2f39b99da467b42224eb20677))
+* add website, full docs, hosted install script, and macOS DMG packaging ([#36](https://github.com/nicknisi/knurl/issues/36)) ([85a8bdc](https://github.com/nicknisi/knurl/commit/85a8bdcee5b42f5f588c43bf8acb1405a05117b9))
+
 ## [0.12.0](https://github.com/nicknisi/knurl/compare/v0.11.1...v0.12.0) (2027-01-02)
 
 
