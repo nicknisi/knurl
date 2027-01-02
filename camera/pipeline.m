@@ -590,7 +590,7 @@ static void kn_face_tracker_step(KnFaceTracker *t, KnFramingMode mode, double fo
 
     double dt = 1.0 / 30.0;
     if (t->lastRenderNs > 0 && nowNs >= t->lastRenderNs) {
-        dt = kn_clamp((double)(nowNs - t->lastRenderNs) * 1e-9, 0.008, 0.10);
+        dt = kn_clamp((double)(nowNs - t->lastRenderNs) * 1e-9, 0.008, 0.045);
     }
     t->lastRenderNs = nowNs;
 
