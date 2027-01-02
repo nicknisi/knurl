@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/nicknisi/knurl/compare/v0.9.0...v0.9.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* correct MX Master 4 wheel directions and apply settings without Save ([#20](https://github.com/nicknisi/knurl/issues/20)) ([c2c1e71](https://github.com/nicknisi/knurl/commit/c2c1e71a1cedc9f18b6c7dd85a212eef13bab2ae))
+
 ## [0.9.0](https://github.com/nicknisi/knurl/compare/v0.8.0...v0.9.0) (2027-01-01)
 
 
