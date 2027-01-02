@@ -77,11 +77,22 @@ priv struct LutConfig {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
+priv struct FramingConfig {
+    mode: str = "manual"
+    @std.Json(omit_empty) zoom: Option<f64> = .None
+    @std.Json(omit_empty) follow_zoom: Option<f64> = .None
+    @std.Json(omit_empty) pan_x: Option<f64> = .None
+    @std.Json(omit_empty) pan_y: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct SceneConfig {
     @std.Json(omit_empty) camera: Option<str> = .None
     @std.Json(omit_empty) overlays: Vec<str> = []
     @std.Json(omit_empty) background: Option<BackgroundConfig> = .None
     @std.Json(omit_empty) lut: Option<LutConfig> = .None
+    @std.Json(omit_empty) framing: Option<FramingConfig> = .None
     @std.Json(omit_empty) zoom: Option<f64> = .None
     @std.Json(omit_empty) pan_x: Option<f64> = .None
     @std.Json(omit_empty) pan_y: Option<f64> = .None
@@ -98,6 +109,7 @@ priv struct CameraConfig {
     @std.Json(omit_empty) active_overlays: Vec<str> = []
     @std.Json(omit_empty) background: Option<BackgroundConfig> = .None
     @std.Json(omit_empty) lut: Option<LutConfig> = .None
+    @std.Json(omit_empty) framing: Option<FramingConfig> = .None
     @std.Json(omit_empty) cameras: Map<str, CameraSettings> = Map.new()
     @std.Json(omit_empty) overlays: Map<str, OverlayConfig> = Map.new()
     @std.Json(omit_empty) scenes: Map<str, SceneConfig> = Map.new()
@@ -158,6 +170,18 @@ priv fn background_problem(bg: BackgroundConfig) -> str {
 priv fn lut_problem(lut: LutConfig) -> str {
     if !lut.path.is_empty() && !cam_path_ok(lut.path) { return "Invalid LUT path" }
     if !cam_f64_in(lut.intensity, 0.0, 1.0) { return "LUT intensity must be 0..1" }
+    ""
+}
+
+priv fn framing_problem(fr: FramingConfig) -> str {
+    if fr.mode != "manual" && fr.mode != "follow" && fr.mode != "auto" {
+        return "Invalid camera framing mode: ${fr.mode}"
+    }
+    if !cam_f64_in(fr.zoom, 1.0, 4.0) { return "Framing zoom must be 1..4" }
+    if !cam_f64_in(fr.follow_zoom, 1.0, 4.0) { return "Framing follow zoom must be 1..4" }
+    if !cam_f64_in(fr.pan_x, -1.0, 1.0) || !cam_f64_in(fr.pan_y, -1.0, 1.0) {
+        return "Framing pan must be -1..1"
+    }
     ""
 }
 
@@ -266,6 +290,10 @@ priv fn camera_problem(cfg: CameraConfig) -> str {
         let why = lut_problem(lut)
         if why != "" { return why }
     }
+    if cfg.framing is .Some(fr) {
+        let why = framing_problem(fr)
+        if why != "" { return why }
+    }
     if cfg.scenes.len() > 16 { return "At most sixteen scenes are supported" }
     for name in cfg.scenes.keys_view() {
         if !cam_label_ok(name) || name == "next" || name == "none" { return "Invalid scene name: $name" }
@@ -283,6 +311,10 @@ priv fn camera_problem(cfg: CameraConfig) -> str {
         if sc.lut is .Some(lut) {
             let why = lut_problem(lut)
             if why != "" { return why }
+        }
+        if sc.framing is .Some(fr) {
+            let why = framing_problem(fr)
+            if why != "" { return "$why: $name" }
         }
         if !cam_f64_in(sc.zoom, 1.0, 4.0) { return "Scene zoom must be 1..4: $name" }
         if !cam_f64_in(sc.pan_x, -1.0, 1.0) || !cam_f64_in(sc.pan_y, -1.0, 1.0) {
@@ -320,6 +352,18 @@ priv fn camera_active_lut(cfg: CameraConfig) -> Option<LutConfig> {
     cfg.lut.clone()
 }
 
+priv fn camera_active_framing(cfg: CameraConfig) -> FramingConfig {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
+            if sc.framing is .Some(fr) { return fr.clone() }
+            if sc.zoom.is_some() || sc.pan_x.is_some() || sc.pan_y.is_some() {
+                return FramingConfig { mode: "manual", zoom: sc.zoom, pan_x: sc.pan_x, pan_y: sc.pan_y }
+            }
+        }
+    }
+    cfg.framing.clone() ?? FramingConfig {}
+}
+
 priv fn valid_camera_action(action: str, cfg: CameraConfig) -> bool {
     let p = action.split(":")
     if p.len() < 2 || p[0] != "camera" { return false }
@@ -344,4 +388,77 @@ priv fn valid_camera_action(action: str, cfg: CameraConfig) -> bool {
         return p.len() == 3 && (p[2] == "toggle" || p[2] == "on" || p[2] == "off")
     }
     false
+}
+
+test "framing schema round-trips, rejects invalid values, and preserves legacy compatibility" {
+    // Legacy config without any framing fields decodes cleanly under deny_unknown_fields
+    // and resolves to neutral 1.0x unpanned manual framing.
+    let legacy = std.json.decode<CameraConfig>(r#"{"enabled":true,"fallback_builtin":true,"sources":[{"id":"usb:1234:5678","name":"Desk"}]}"#)?
+    assert camera_problem(legacy) == ""
+    let def_fr = camera_active_framing(legacy)
+    assert def_fr.mode == "manual" && def_fr.zoom.is_none() && def_fr.follow_zoom.is_none()
+    assert def_fr.pan_x.is_none() && def_fr.pan_y.is_none()
+
+    // Full Default + per-scene framing round-trips cleanly.
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("inherit", SceneConfig {})
+    scenes.insert("desk", SceneConfig {
+        framing: .Some(FramingConfig { mode: "follow", zoom: .Some(1.4), follow_zoom: .Some(1.8), pan_x: .Some(-0.25), pan_y: .Some(0.15) }),
+    })
+    scenes.insert("clean", SceneConfig {
+        framing: .Some(FramingConfig { mode: "manual" }),
+    })
+    scenes.insert("legacy_zoom", SceneConfig { zoom: .Some(2.2), pan_x: .Some(0.5), pan_y: .Some(-0.4) })
+    let cfg = CameraConfig {
+        framing: .Some(FramingConfig { mode: "auto", zoom: .Some(1.3), pan_x: .Some(0.2), pan_y: .Some(-0.1) }),
+        scenes,
+    }
+    assert camera_problem(cfg) == ""
+    let rt = std.json.decode<CameraConfig>(std.json.encode(cfg))?
+    assert camera_problem(rt) == ""
+
+    // Default view uses Default framing.
+    let fr_def = camera_active_framing(rt)
+    assert fr_def.mode == "auto" && fr_def.zoom == .Some(1.3) && fr_def.pan_x == .Some(0.2) && fr_def.pan_y == .Some(-0.1)
+
+    // Scene without framing override falls back to Default framing.
+    rt.active_scene = "inherit"
+    let fr_inh = camera_active_framing(rt)
+    assert fr_inh.mode == "auto" && fr_inh.zoom == .Some(1.3)
+
+    // Named scene with framing override resolves independently from Default.
+    rt.active_scene = "desk"
+    let fr_desk = camera_active_framing(rt)
+    assert fr_desk.mode == "follow" && fr_desk.follow_zoom == .Some(1.8) && fr_desk.zoom == .Some(1.4) && fr_desk.pan_x == .Some(-0.25)
+
+    // Explicit neutral manual override on a scene overrides non-neutral Default.
+    rt.active_scene = "clean"
+    let fr_clean = camera_active_framing(rt)
+    assert fr_clean.mode == "manual" && fr_clean.zoom.is_none() && fr_clean.pan_x.is_none()
+
+    // Legacy scene zoom/pan_x/pan_y still resolves to manual framing.
+    rt.active_scene = "legacy_zoom"
+    let fr_leg = camera_active_framing(rt)
+    assert fr_leg.mode == "manual" && fr_leg.zoom == .Some(2.2) && fr_leg.pan_x == .Some(0.5) && fr_leg.pan_y == .Some(-0.4)
+
+    // Unknown fields inside framing are rejected by deny_unknown_fields.
+    let bad_unknown: Option<CameraConfig> = try std.json.decode<CameraConfig>(r#"{"framing":{"mode":"manual","bogus":1}}"#)
+    assert bad_unknown.is_none()
+
+    // Invalid framing modes and out-of-range values are rejected on both Default and scenes.
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "tracking" }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "manual", zoom: .Some(0.9) }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "manual", zoom: .Some(4.5) }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "follow", follow_zoom: .Some(0.5) }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "follow", follow_zoom: .Some(4.1) }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "manual", pan_x: .Some(-1.1) }) }) != ""
+    assert camera_problem(CameraConfig { framing: .Some(FramingConfig { mode: "manual", pan_y: .Some(1.1) }) }) != ""
+
+    let bad_scenes = Map.new<str, SceneConfig>()
+    bad_scenes.insert("s1", SceneConfig { framing: .Some(FramingConfig { mode: "invalid" }) })
+    assert camera_problem(CameraConfig { scenes: bad_scenes }) != ""
+
+    let bad_scenes2 = Map.new<str, SceneConfig>()
+    bad_scenes2.insert("s2", SceneConfig { framing: .Some(FramingConfig { mode: "follow", follow_zoom: .Some(5.0) }) })
+    assert camera_problem(CameraConfig { scenes: bad_scenes2 }) != ""
 }

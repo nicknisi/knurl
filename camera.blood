@@ -304,3 +304,30 @@ test "scene cycling, overlay toggles, background toggle and builtin fallback mut
     assert valid_camera_action("camera:fallback:toggle", cfg)
     assert valid_camera_action("camera:preview", cfg)
 }
+
+test "scene switches and overlay or background toggles preserve Default and per-scene framing" {
+    let overlays = Map.new<str, OverlayConfig>()
+    overlays.insert("logo", OverlayConfig { path: "~/logo.svg" })
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("desk", SceneConfig {
+        framing: .Some(FramingConfig { mode: "follow", follow_zoom: .Some(1.8) }),
+    })
+    scenes.insert("wide", SceneConfig {})
+    let cfg = CameraConfig {
+        framing: .Some(FramingConfig { mode: "auto" }),
+        overlays,
+        scenes,
+    }
+    assert camera_active_framing(cfg).mode == "auto"
+    assert apply_scene(mut cfg, "desk") == ""
+    assert camera_active_framing(cfg).mode == "follow"
+    assert camera_active_framing(cfg).follow_zoom == .Some(1.8)
+    assert apply_overlay(mut cfg, ["toggle", "logo"]) == ""
+    assert apply_background(mut cfg, "blur") == ""
+    assert camera_active_framing(cfg).mode == "follow"
+    assert camera_active_framing(cfg).follow_zoom == .Some(1.8)
+    assert apply_scene(mut cfg, "wide") == ""
+    assert camera_active_framing(cfg).mode == "auto"
+    assert apply_scene(mut cfg, "none") == ""
+    assert camera_active_framing(cfg).mode == "auto"
+}

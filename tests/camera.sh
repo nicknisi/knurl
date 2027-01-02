@@ -92,4 +92,75 @@ assert cam["scenes"]["clean"]["background"]["mode"] == "blur"
 assert "fallback_builtin" not in cam
 PY
 ./knurl check v1.json
+
+# Control legacy config without framing fields still passes knurl check.
+python3 - <<'PY'
+import json
+from pathlib import Path
+Path("legacy-no-framing.json").write_text(json.dumps({
+    "camera": {
+        "enabled": True,
+        "sources": [{"id": "usb:desk", "name": "Desk"}],
+        "cameras": {"usb:desk": {"uvc": {"zoom": 150}}}
+    }
+}))
+PY
+./knurl check legacy-no-framing.json
+
+# Default and per-scene framing validate cleanly and survive CLI scene/overlay/background edits.
+python3 - <<'PY'
+import json
+from pathlib import Path
+Path("framing.json").write_text(json.dumps({
+    "camera": {
+        "enabled": True,
+        "fallback_builtin": True,
+        "sources": [{"id": "usb:desk", "name": "Desk"}],
+        "framing": {"mode": "auto", "zoom": 1.3, "pan_x": 0.1, "pan_y": -0.1},
+        "overlays": {"logo": {"path": "~/logo.svg"}},
+        "scenes": {
+            "follow_sc": {"framing": {"mode": "follow", "follow_zoom": 1.8}},
+            "manual_sc": {"framing": {"mode": "manual", "zoom": 1.6, "pan_x": -0.25, "pan_y": 0.2}},
+            "inherit_sc": {}
+        },
+        "active_scene": "follow_sc"
+    }
+}))
+PY
+./knurl check framing.json
+./knurl camera --config framing.json scene inherit_sc
+./knurl camera --config framing.json overlay toggle logo
+./knurl camera --config framing.json background blur
+python3 - <<'PY'
+import json
+from pathlib import Path
+cam = json.loads(Path("framing.json").read_text())["camera"]
+assert cam["framing"] == {"mode": "auto", "zoom": 1.3, "pan_x": 0.1, "pan_y": -0.1}
+assert cam["scenes"]["follow_sc"]["framing"] == {"mode": "follow", "follow_zoom": 1.8}
+assert cam["scenes"]["manual_sc"]["framing"] == {"mode": "manual", "zoom": 1.6, "pan_x": -0.25, "pan_y": 0.2}
+assert "framing" not in cam["scenes"]["inherit_sc"]
+PY
+./knurl check framing.json
+
+# Invalid framing configs and unknown fields under deny_unknown_fields must be rejected.
+python3 - <<'PY'
+import json
+from pathlib import Path
+bad_cases = [
+    ("bad-mode.json", {"camera": {"framing": {"mode": "tracking"}}}),
+    ("bad-zoom.json", {"camera": {"framing": {"mode": "manual", "zoom": 4.5}}}),
+    ("bad-fzoom.json", {"camera": {"framing": {"mode": "follow", "follow_zoom": 0.5}}}),
+    ("bad-pan.json", {"camera": {"framing": {"mode": "manual", "pan_x": 1.5}}}),
+    ("bad-unknown.json", {"camera": {"framing": {"mode": "manual", "bogus": 1}}}),
+    ("bad-scene-fr.json", {"camera": {"scenes": {"desk": {"framing": {"mode": "manual", "pan_y": -1.2}}}}}),
+]
+for name, payload in bad_cases:
+    Path(name).write_text(json.dumps(payload))
+PY
+for f in bad-mode.json bad-zoom.json bad-fzoom.json bad-pan.json bad-unknown.json bad-scene-fr.json; do
+    if ./knurl check "$f" >/dev/null 2>&1; then
+        echo "Expected knurl check to reject $f" >&2
+        exit 1
+    fi
+done
 echo "Camera selection, fallback, failback, scenes, overlays, idle and persistence passed"
