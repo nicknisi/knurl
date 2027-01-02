@@ -84,7 +84,7 @@ Check [permissions](#permissions) before running. Stop any previous AU05 manager
 ./knurl run                              # stop with Ctrl+C
 ```
 
-The optional [starter profile](example.json) includes more shortcuts and per-app examples. Knurl watches for saves, including atomic replacements. A malformed edit leaves the last valid config active. Disconnecting one device releases its held keys without stopping the other.
+The optional [starter profile](example.json) includes more shortcuts and per-app examples. The manager and open editor reload saved JSON changes automatically, including atomic replacements. A malformed edit leaves the last valid config active. If you have unsaved edits, the editor warns about the conflict instead of replacing your draft. Disconnecting one device releases its held keys without stopping the other.
 
 **Away from the desk:** Knurl responds to device arrivals and removals, not the number of connected displays. macOS uses IOKit notifications. Linux uses inotify, with a slow fallback scan if notifications are unavailable. The Linux manager creates virtual devices only after an input device appears. Knurl doesn't poll the network at login, on resume or while idle. If you only want lights, skip `knurl run` and login startup.
 
@@ -95,7 +95,7 @@ make gui
 ./gui/knurlgui                           # or ./gui/knurlgui path/to/config.json
 ```
 
-Choose **AU05 Vibe Key** or **MX Master 4**, then click a control on the picture to change what it does. The tabs above the picture switch between all apps and one app. MX Master 4 hardware settings are on the same page. **Save** checks the config before writing it. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Key Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
+Choose **AU05 Vibe Key** or **MX Master 4**, then click a control on the picture to change what it does. The tabs above the picture switch between all apps and one app. MX Master 4 hardware settings save automatically when you choose an option or release a slider. **Save** writes your other edits, such as button mappings. The editor follows existing symlinks, refuses to replace externally changed files, and never runs mapped scripts. **Key Lights** controls hardware directly, independently of Save. Close the editor when done. The daemon doesn't load the UI or graphics libraries.
 
 `make install` installs `knurl`, `knurl-gui` and the internal camera helper together in `~/.local/bin` without changing your config or login settings. On Linux, `make install-tray` adds the optional tray and desktop entry (build dependency: `libayatana-appindicator3-dev` or Arch's `libayatana-appindicator`). For the daemon alone, install the built `knurl` binary wherever you keep user commands.
 
@@ -208,7 +208,9 @@ Hardware fields are optional under `mx4`. Omit a field to leave it alone. Explic
 | `haptics` | 0 disables, 1 to 100 sets intensity |
 | `thumb_force` | 1 to 100 (Actions Ring press-force threshold) |
 
-In **MX Master 4 > Scroll direction**, **Natural** (the macOS default) moves content with your finger. **Standard** moves it the other way. **Use mouse** omits that wheel's inversion setting. The JSON flags control hardware inversion, not the macOS preference: macOS reverses native input for Natural, but not the smooth pixel events Knurl posts.
+In **MX Master 4 > Scroll direction**, **Natural** (the macOS default) moves content up when you roll the main wheel away from you and left when you roll the thumb wheel up. **Standard** moves content down and right instead. **Use mouse** omits that wheel's inversion setting.
+
+For smooth scrolling on macOS, Knurl applies `invert_wheel` and `invert_thumb` in software (`true` for Natural, `false` for Standard) and restores the mouse's previous inversion bits when it releases the wheels. For native scrolling, the flags control hardware inversion and macOS also applies its scrolling preference.
 
 Set `thumb_speed` to enable smooth horizontal scrolling and macOS swipe gestures, such as showing and hiding the Rex sidebar. Leave the two thumb directions unbound or set them to `scrollleft` and `scrollright`. Custom thumb bindings, including app overrides, use individual wheel steps instead.
 

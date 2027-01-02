@@ -129,13 +129,14 @@ priv fn short_path(path: str) -> str {
 priv fn save_bar(s: Editor, mut v: ui.View<Msg>) {
     hairline(mut v, "save-line")
     v.row("save-bar", ui.Box { h: fixed(50.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
-        let busy = s.error || s.dirty || s.status != ""
-        if s.error || s.dirty {
-            v.rect("dot", ui.Box { w: fixed(7.0), h: fixed(7.0), style: v.style(ui.Style { corners: .Circle, bg: ink(if s.error { WARN } else { AMBER }) }) })
+        let warning = s.error || s.disk_warning != ""
+        let busy = warning || s.dirty || s.status != ""
+        if warning || s.dirty {
+            v.rect("dot", ui.Box { w: fixed(7.0), h: fixed(7.0), style: v.style(ui.Style { corners: .Circle, bg: ink(if warning { WARN } else { AMBER }) }) })
             v.decorative()
         }
-        let note = if s.error { s.status.clone() } else if s.dirty && s.status != "" { "Unsaved changes. ${s.status}." } else if s.dirty { "Unsaved changes" } else { s.status.clone() }
-        let tone = if s.error { WARN } else { TEXT }
+        let note = if s.disk_warning != "" { s.disk_warning.clone() } else if s.error { s.status.clone() } else if s.dirty && s.status != "" { "Unsaved changes. ${s.status}." } else if s.dirty { "Unsaved changes" } else { s.status.clone() }
+        let tone = if warning { WARN } else { TEXT }
         v.text_box("status", if busy { note } else { short_path(s.path) }, .Fill, .Hug, v.style(if busy { type_style(13.0, tone, ui.FACE_MEDIUM) } else { faint() }))
         v.describe_live_polite()
         button(mut v, "save", "Save", s.dirty, .Save)
@@ -190,6 +191,36 @@ priv fn upload_asset(mut sh: ui.Window, id: u32) -> ui.ImageId needs { DeviceAss
     sh.upload_image(buf.view_of(), w, h)
 }
 
+priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, std.sys.Process, LightJob } {
+    if msg is .CheckFile {
+        reload(mut state)
+        cmds.after(std.time.millis(250), .CheckFile)
+        return cmds
+    }
+    if msg is .Request { command } {
+        request_lights(mut state, command, mut cmds)
+        return cmds
+    }
+    if msg is .Poll {
+        poll_lights(mut state, mut cmds)
+        return cmds
+    }
+    let refresh = msg is .ShowLights
+    let cameras = msg is .ShowCameras
+    let app = msg is .AddApp
+    let rec = msg is .StartRecord
+    update(mut state, move msg)
+    if cameras { request_lights(mut state, "camera-list", mut cmds) }
+    if refresh && !state.cfg.lights.is_empty() && !state.dirty {
+        request_lights(mut state, "all:status", mut cmds)
+    }
+    if !state.locked {
+        if app { cmds.focus(app_field_id(state)) } else if rec { cmds.focus(recorder_id()) }
+    }
+    cmds
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, LightJob, DeviceAssets, ScrollPreferences } {
         let s = start(config_path())
@@ -202,29 +233,8 @@ pub fn main() -> u8 {
         defer sh.close()
         for id in 0..ART_COUNT { s.art.push(upload_asset(mut sh, id.to_u32())) }
         let scene = ui.Scene.new<Msg>(1280.0, 860.0)
-        sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
-            if msg is .Request { command } {
-                request_lights(mut state, command, mut cmds)
-                return cmds
-            }
-            if msg is .Poll {
-                poll_lights(mut state, mut cmds)
-                return cmds
-            }
-            let refresh = msg is .ShowLights
-            let cameras = msg is .ShowCameras
-            let app = msg is .AddApp
-            let rec = msg is .StartRecord
-            update(mut state, move msg)
-            if cameras { request_lights(mut state, "camera-list", mut cmds) }
-            if refresh && !state.cfg.lights.is_empty() && !state.dirty {
-                request_lights(mut state, "all:status", mut cmds)
-            }
-            if !state.locked {
-                if app { cmds.focus(app_field_id(state)) } else if rec { cmds.focus(recorder_id()) }
-            }
-            cmds
-        }
+        ui.dispatch_with(mut scene, mut s, Msg.CheckFile, draw, handle_message)
+        sh.run_with(mut scene, mut s, 16u64, draw, handle_message)
         0u8
     }
 }

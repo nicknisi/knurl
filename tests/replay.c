@@ -18,9 +18,16 @@ static const int expected[] = {
 };
 
 static bool setup, au_active, mx_active, au_seen, mx_seen;
+static const char *scroll;
 
 bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
     reset_bus();
+    scroll = getenv("KNURL_REPLAY_SCROLL");
+    if (scroll) {
+        assert(!monitor && !keypad && mx4 && !discover);
+        enqueue(MX_ON);
+        return true;
+    }
     setup = getenv("KNURL_REPLAY_SETUP") != NULL;
     if (setup) {
         assert(!monitor && discover);
@@ -35,6 +42,11 @@ bool kn_start(bool monitor, bool keypad, bool mx4, bool discover) {
 }
 
 void kn_close(void) {
+    if (scroll) {
+        assert(changes == 2 && restored == 2 && outputs == 5);
+        printf("Smooth wheel directions and restoration passed: %s\n", scroll);
+        return;
+    }
     if (setup) {
         assert(!settings && restored == changes);
         if (mx_active && mx_seen) assert(changes == 2);
@@ -56,7 +68,19 @@ bool kn_send(int32_t code) {
     return true;
 }
 
-bool kn_scroll(int32_t dx, int32_t dy, uint8_t phase) { (void)dx; (void)dy; (void)phase; return true; }
+bool kn_scroll(int32_t dx, int32_t dy, uint8_t phase) {
+    assert(scroll && outputs < 5);
+    // Positive CG deltas move content down/right. A roll away/up must move it up/left in Natural.
+    bool mixed = !strcmp(scroll, "mixed");
+    int v = mixed || !strcmp(scroll, "natural") ? -48 : 48;
+    int h = mixed || !strcmp(scroll, "standard") ? 75 : -75;
+    const int expected_y[] = {v, -v, 0, 0, 0};
+    const int expected_x[] = {0, 0, h, -h, 0};
+    const int phases[] = {0, 0, 1, 2, 4};
+    assert(dy == expected_y[outputs] && dx == expected_x[outputs] && phase == phases[outputs]);
+    outputs++;
+    return true;
+}
 bool kn_mission_control(void) { return true; }
 
 #ifdef __APPLE__
@@ -109,6 +133,20 @@ static bool mx_write(const uint8_t frame[20]) {
             break;
         case 10:
         case 11:
+            if (scroll) {
+                unsigned bit = frame[2] == 10 ? 4 : 1;
+                if (fn == 1) { r[frame[2] == 10 ? 4 : 5] = bit; break; }
+                assert(fn == 2);
+                unsigned inversion = frame[2] == 10 ? a & 4 : b;
+                if (a & 1) {
+                    assert(inversion == (!strcmp(scroll, "mouse") ? bit : 0));
+                    changes++;
+                } else {
+                    assert(inversion == bit);
+                    restored++;
+                }
+                break;
+            }
             if (fn == 1) break;
             assert(fn == 2);
             if (frame[2] == 10) assert((a & 0xfe) == 4);
@@ -127,6 +165,16 @@ static void notify(uint8_t idx, uint8_t event, uint8_t a, uint8_t b, uint8_t c) 
 }
 
 static void pump(int ms) {
+    if (scroll) {
+        if (round_number++) { stopped = 1; return; }
+        // MX4 without firmware inversion: away is positive, thumb up is negative.
+        notify(10, 0, 0, 0, 25);
+        notify(10, 0, 0, 255, 231);
+        notify(11, 0, 255, 246, 0);
+        notify(11, 0, 0, 10, 0);
+        notify(11, 0, 0, 0, 0);
+        return;
+    }
     if (setup) {
         if (!au_seen && access("plug-au05", F_OK) == 0) {
             au_seen = true;

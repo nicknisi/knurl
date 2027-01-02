@@ -180,7 +180,7 @@ priv fn slider(
         v.describe_label(label)
         v.describe_range(value, spec.min, spec.max, true, true)
         v.on_drag { ev: ui.DragEvent =>
-            if ev.kind is .Cancel { return .None }
+            if ev.kind is .Cancel { return if track.warm { .None } else { .Some(.Preview { setting: .None }) } }
             let span = ev.rect.w - thumb
             let r = if span > 0.0 { (ev.x - ev.rect.x - thumb * 0.5) / span } else { 0.0 }
             let next = ui.kit.slider_from_ratio(r, spec)

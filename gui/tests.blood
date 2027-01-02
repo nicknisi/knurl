@@ -75,17 +75,17 @@ test "validate chords and optional setting ranges" {
     assert !setting_ok(2, "101") && !setting_ok(3, "auto") && !setting_ok(4, "null")
 }
 
-test "only Save writes and external changes block replacement" {
+test "bindings wait for Save and external changes block replacement" {
     provide { std.sys.MemFs } {
         let path = "/knurl/config.json"
         let s = start(path)
         assert !s.locked
         update(mut s, .Select { device: 1 })
-        update(mut s, .Setting { index: 0, value: "1600" })
+        update(mut s, .SetControlAction { input: "back", action: "none" })
         update(mut s, .Validate)
         assert !s.error && !std.sys.Fs.exists(path)?
         update(mut s, .Save)
-        assert !s.error && start(path).cfg.settings[0] == "1600"
+        assert !s.error && start(path).cfg.devices[1].profiles[0].rows[0].action == "none"
         std.sys.write_text(path, "not JSON")?
         update(mut s, .Save)
         assert s.error
@@ -93,6 +93,51 @@ test "only Save writes and external changes block replacement" {
         assert bad.locked
         update(mut bad, .Save)
         assert std.sys.Fs.read_text(path)? == "not JSON"
+    }
+}
+
+test "mouse settings save independently of unfinished drafts and respect external edits" {
+    provide { std.sys.MemFs } {
+        let s = start("/desk/config.json")
+        update(mut s, .Select { device: 1 })
+        update(mut s, .Setting { index: 0, value: "1600" })
+        assert !s.error && !s.dirty && start(s.path).cfg.settings[0] == "1600"
+        update(mut s, .AddApp)
+        update(mut s, .Setting { index: 4, value: "true" })
+        let disk = start(s.path)
+        assert !s.error && s.dirty && s.cfg.devices[1].profiles.len() == 2
+        assert disk.cfg.settings[4] == "true" && disk.cfg.devices[1].profiles.len() == 1
+        update(mut s, .Rename { value: "example" })
+        update(mut s, .Save)
+        assert !s.error && start(s.path).cfg.devices[1].profiles[1].name == "example"
+        std.sys.write_text(s.path, r#"{"mx4":{"dpi":800}}"#)?
+        update(mut s, .Setting { index: 0, value: "3200" })
+        assert s.error && s.cfg.settings[0] == "1600" && start(s.path).cfg.settings[0] == "800"
+    }
+}
+
+test "file reload follows the dotfile, keeps the selected app and protects a draft" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/dotfile", r#"{"mx4":{"apps":{"rex":{"back":"none"}}}}"#)?
+        std.sys.Fs.symlink("/dotfile", "/config.json")?
+        let s = start("/config.json")
+        update(mut s, .Open { index: 1 })
+        std.sys.write_text("/dotfile", r#"{"mx4":{"apps":{"rex":{"back":"fn"}},"scroll_speed":48}}"#)?
+        reload(mut s)
+        assert !s.dirty && !s.error && s.cfg.settings[10] == "48"
+        assert s.cfg.devices[1].selected == 1 && s.cfg.devices[1].profiles[1].rows[0].action == "fn"
+        std.sys.write_text("/dotfile", "{")?
+        reload(mut s)
+        assert s.disk_warning != "" && s.cfg.settings[10] == "48"
+        std.sys.write_text("/dotfile", r#"{"mx4":{"scroll_speed":65}}"#)?
+        reload(mut s)
+        assert s.disk_warning == "" && s.cfg.settings[10] == "65" && s.cfg.devices[1].selected == 0
+        update(mut s, .SetControlAction { input: "back", action: "none" })
+        std.sys.write_text("/dotfile", r#"{"mx4":{"keys":{"back":"fn"}}}"#)?
+        reload(mut s)
+        assert s.disk_warning != "" && s.dirty && s.cfg.devices[1].profiles[0].rows[0].action == "none"
+        update(mut s, .Save)
+        assert s.error && start("/config.json").cfg.devices[1].profiles[0].rows[0].action == "fn"
     }
 }
 
@@ -138,6 +183,7 @@ test "save updates the dotfile without replacing its link" {
         let s = start("/config.json")
         assert !s.locked && s.path == "/dotfile"
         update(mut s, .Setting { index: 0, value: "1200" })
+        assert !s.dirty && start("/config.json").cfg.settings[0] == "1200"
         update(mut s, .Save)
         assert !s.error
         assert std.sys.Fs.read_link("/config.json")? == "/dotfile"
@@ -303,14 +349,14 @@ test "light action builder and custom AU05 chords update draft cleanly" {
     }
 }
 
-priv fn test_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+priv fn test_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs } {
     let rec = msg is .StartRecord
-    provide { std.sys.MemFs } { update(mut s, move msg) }
+    update(mut s, move msg)
     if !s.locked && rec { cmds.focus(recorder_id()) }
     cmds
 }
 
-priv fn press(mut w: ui.Scene<Msg>, mut s: Editor, x: f32, y: f32) {
+priv fn press(mut w: ui.Scene<Msg>, mut s: Editor, x: f32, y: f32) needs { std.sys.Fs } {
     w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
     w.input_with(mut s, .Up { x, y }, draw, test_on_msg)
     let sh = ui.FakeShell {}
@@ -407,45 +453,54 @@ test "pick a control from its label or the picture, then record a shortcut" {
 }
 
 test "wheel direction choices save Natural and Standard independently and allow no override" {
-    let s = Editor { path: "/config.json", device: 1 }
-    assert direction_values(s, false)[1] == "true"
-    s.native_natural = true
-    assert direction_values(s, false)[1] == "false" && direction_values(s, true)[1] == "false"
-    s.cfg.settings[9] = "true"
-    assert direction_values(s, false)[1] == "true" && direction_values(s, true)[1] == "false"
-    s.cfg.settings[9] = ""
-    s.cfg.settings[10] = "48"
-    s.cfg.settings[11] = "75"
-    let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let rows = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("direction").child("rows")
-    for pair in [("inv-wheel", "opt-1"), ("inv-thumb", "opt-2")] {
-        let r = rect_of(w, rows.child(pair.0).child("choice").child(pair.1))
-        press(mut w, mut s, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    provide { std.sys.MemFs } {
+        let s = Editor { path: "/config.json", device: 1 }
+        assert direction_values(s, false)[1] == "true"
+        s.native_natural = true
+        assert direction_values(s, false)[1] == "false" && direction_values(s, true)[1] == "false"
+        s.cfg.settings[9] = "true"
+        assert direction_values(s, false)[1] == "true" && direction_values(s, true)[1] == "false"
+        s.cfg.settings[9] = ""
+        s.cfg.settings[10] = "48"
+        s.cfg.settings[11] = "75"
+        let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let rows = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("direction").child("rows")
+        for pair in [("inv-wheel", "opt-1"), ("inv-thumb", "opt-2")] {
+            let r = rect_of(w, rows.child(pair.0).child("choice").child(pair.1))
+            press(mut w, mut s, r.x + r.w * 0.5, r.y + r.h * 0.5)
+        }
+        let saved = start(s.path).cfg
+        assert saved.settings[4] == "true" && saved.settings[5] == "false"
+        let reset = rect_of(w, rows.child("inv-wheel").child("choice").child("opt-0"))
+        press(mut w, mut s, reset.x + reset.w * 0.5, reset.y + reset.h * 0.5)
+        let again = start(s.path).cfg
+        assert !again.devices[1].fields.contains("invert_wheel") && again.settings[5] == "false"
     }
-    let saved = parse(render(s.cfg)?)?
-    assert saved.settings[4] == "true" && saved.settings[5] == "false"
-    let reset = rect_of(w, rows.child("inv-wheel").child("choice").child("opt-0"))
-    press(mut w, mut s, reset.x + reset.w * 0.5, reset.y + reset.h * 0.5)
-    let again = parse(render(s.cfg)?)?
-    assert !again.devices[1].fields.contains("invert_wheel") && again.settings[5] == "false"
 }
 
 test "a slider lands where it was clicked and can be left unchanged again" {
-    let s = Editor { path: "/config.json", device: 1 }
-    let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let row = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("feel").child("rows").child("haptics")
-    let track = rect_of(w, row.child("slider").child("action"))
-    press(mut w, mut s, track.x + track.w * 0.5, track.y + track.h * 0.5)
-    assert s.cfg.settings[2] == "50" && s.dirty
-    let undo = rect_of(w, row.child("reset").child("action"))
-    press(mut w, mut s, undo.x + undo.w * 0.5, undo.y + undo.h * 0.5)
-    assert s.cfg.settings[2] == ""
+    provide { std.sys.MemFs } {
+        let s = Editor { path: "/config.json", device: 1 }
+        let w = ui.Scene.open<Msg>(512u64, 1584.0, 1744.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let row = ui.key("knurl").child("main").child("body").child("page").child("device").child("hardware").child("columns").child("a").child("feel").child("rows").child("haptics")
+        let track = rect_of(w, row.child("slider").child("action"))
+        let x = track.x + track.w * 0.5
+        let y = track.y + track.h * 0.5
+        w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
+        assert s.original.is_none() && s.cfg.settings[2] == ""
+        w.input_with(mut s, .Up { x, y }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.cfg.settings[2] == "50" && !s.dirty && start(s.path).cfg.settings[2] == "50"
+        let undo = rect_of(w, row.child("reset").child("action"))
+        press(mut w, mut s, undo.x + undo.w * 0.5, undo.y + undo.h * 0.5)
+        assert s.cfg.settings[2] == "" && !s.error && start(s.path).cfg.settings[2] == ""
+    }
 }
 
 test "dragging a light only changes the draft and never the config" {
