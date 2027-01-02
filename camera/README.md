@@ -38,7 +38,7 @@ On the Mac that already signs your apps, unlock the login keychain and run `make
 
 Once the check passes, run `make signed-app`. The command uses the local keychain and selects the newest matching installed profiles. It fetches the pinned Blood compiler into a temporary directory if Blood isn't installed. It doesn't upload, install or activate anything. A certificate for another app can be reused, but its app-specific profiles cannot.
 
-For distribution, `KNURL_NOTARY_PROFILE=your-profile make notarize` explicitly submits the signed build to Apple using an existing `notarytool` Keychain profile. It staples and validates the ticket before producing `dist/Knurl.app.zip`. Keep keys and credentials out of source control. For automated releases, see [CI signing](../packaging/README.md#macos-app-and-cask).
+For distribution, `KNURL_NOTARY_PROFILE=your-profile make notarize` explicitly submits the signed build to Apple using an existing `notarytool` Keychain profile. It staples and validates the ticket before producing `dist/Knurl.app.zip` and a signed, notarized `dist/Knurl.dmg`. Keep keys and credentials out of source control. For automated releases, see [CI signing](../packaging/README.md#macos-app-and-cask).
 
 From the repo root with Blood 0.0.28 and Xcode, `make app` builds `dist/Knurl (local).app` if no signing variables are set. It supports local menu testing but **not** extension activation or distribution. To make an installable build, provision these two explicit Apple identifiers under the same team:
 

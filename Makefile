@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN := $(DESTDIR)$(PREFIX)/bin
 
-.PHONY: all daemon gui camera app camera-app signing-check signed-app notarize tray install install-tray test
+.PHONY: all daemon gui camera app camera-app dmg signing-check signed-app notarize tray install install-tray test
 all: daemon gui camera
 
 daemon:
@@ -32,6 +32,9 @@ camera: camera/camera_profile.blood
 
 app camera-app: gui
 	python3 camera/macos/bundle.py
+
+dmg:
+	bash scripts/dmg.sh
 
 signing-check:
 	python3 camera/macos/sign.py --check
@@ -66,6 +69,8 @@ test: all
 	sh tests/camera.sh
 	python3 tests/desktop.py
 	python3 -B tests/signing.py
+	bash tests/dmg.sh
+	bash tests/install.sh
 	sh tests/replay.sh
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	clang -Wall -Wextra -Werror tests/voice.c -o "$$tmp/voice"; "$$tmp/voice"; \

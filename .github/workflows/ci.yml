@@ -62,8 +62,31 @@ jobs:
             dist/PKGBUILD
             dist/SRCINFO
             dist/Knurl.app.zip
+            dist/Knurl.dmg
           if-no-files-found: error
           retention-days: 7
+
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install and build site
+        run: |
+          npm ci
+          npm run build
+      - name: Check hosted install script syntax
+        run: sh -n public/install.sh
 
   release:
     needs: test
@@ -93,6 +116,7 @@ jobs:
           sha256sum knurl-{darwin-arm64,linux-arm64,linux-x86_64}.tar.gz \
             knurl_"$version"_{amd64,arm64}.deb "knurl-bin-$version-1-x86_64.pkg.tar.zst" PKGBUILD SRCINFO > SHA256SUMS
           if [[ -f Knurl.app.zip ]]; then sha256sum Knurl.app.zip >> SHA256SUMS; fi
+          if [[ -f Knurl.dmg ]]; then sha256sum Knurl.dmg >> SHA256SUMS; fi
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
@@ -115,7 +139,7 @@ jobs:
         run: |
           test "$TAG" = "v$(<version.txt)"
           test "$GITHUB_SHA" = "$RELEASE_SHA"
-          if [[ "$SIGNED_APP" == true ]]; then test -s dist/Knurl.app.zip; fi
+          if [[ "$SIGNED_APP" == true ]]; then test -s dist/Knurl.app.zip && test -s dist/Knurl.dmg; fi
           (cd dist && sha256sum --check SHA256SUMS)
           gh release upload "$TAG" dist/*
           gh release edit "$TAG" --draft=false --latest

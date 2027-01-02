@@ -1,0 +1,265 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="436" viewBox="0 0 216 436">
+  <defs>
+    <!-- Soft studio contact shadow -->
+    <filter id="drop" x="-20%" y="-10%" width="140%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#05080d" flood-opacity="0.72"/>
+    </filter>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+
+    <!-- Matte graphite body lighting (studio light from top-left) -->
+    <radialGradient id="bodyGrad" cx="38%" cy="34%" r="68%" fx="32%" fy="28%">
+      <stop offset="0%" stop-color="#4e5866"/>
+      <stop offset="32%" stop-color="#363e4a"/>
+      <stop offset="70%" stop-color="#222832"/>
+      <stop offset="100%" stop-color="#151921"/>
+    </radialGradient>
+
+    <!-- Palm arch specular highlight -->
+    <radialGradient id="palmSheen" cx="44%" cy="58%" r="44%">
+      <stop offset="0%" stop-color="#7c8a9e" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#536073" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#1a2029" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Translucent dark resin click paddles (signature MX Master 4 front) -->
+    <linearGradient id="lmbGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#4a5464"/>
+      <stop offset="45%" stop-color="#313946"/>
+      <stop offset="100%" stop-color="#232a35"/>
+    </linearGradient>
+    <linearGradient id="rmbGrad" x1="0%" y1="5%" x2="100%" y2="95%">
+      <stop offset="0%" stop-color="#3e4756"/>
+      <stop offset="55%" stop-color="#29303c"/>
+      <stop offset="100%" stop-color="#1b212b"/>
+    </linearGradient>
+
+    <!-- Flared thumb rest apron -->
+    <linearGradient id="apronGrad" x1="0%" y1="20%" x2="100%" y2="85%">
+      <stop offset="0%" stop-color="#3c4553"/>
+      <stop offset="50%" stop-color="#262d38"/>
+      <stop offset="100%" stop-color="#171c24"/>
+    </linearGradient>
+
+    <!-- Inset rubberized Haptic Sense Panel -->
+    <linearGradient id="hapticGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#2e3540"/>
+      <stop offset="50%" stop-color="#222832"/>
+      <stop offset="100%" stop-color="#191e27"/>
+    </linearGradient>
+
+    <!-- Machined steel MagSpeed main wheel -->
+    <linearGradient id="steelMain" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#727c89"/>
+      <stop offset="22%" stop-color="#cfd6df"/>
+      <stop offset="48%" stop-color="#f2f6fa"/>
+      <stop offset="76%" stop-color="#b4beca"/>
+      <stop offset="100%" stop-color="#616a76"/>
+    </linearGradient>
+    <linearGradient id="steelVertShade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b0e14" stop-opacity="0.58"/>
+      <stop offset="20%" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="80%" stop-color="#0b0e14" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0b0e14" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Machined aluminum protruding thumb wheel -->
+    <linearGradient id="steelThumb" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b95a3"/>
+      <stop offset="30%" stop-color="#e3e8ef"/>
+      <stop offset="58%" stop-color="#f6f9fc"/>
+      <stop offset="88%" stop-color="#aeb8c4"/>
+      <stop offset="100%" stop-color="#5d6673"/>
+    </linearGradient>
+
+    <!-- Side pill button bevel -->
+    <linearGradient id="pillGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4e5868"/>
+      <stop offset="55%" stop-color="#2e3643"/>
+      <stop offset="100%" stop-color="#1c222c"/>
+    </linearGradient>
+
+    <!-- Clip for concentric ripples inside Haptic Sense Panel -->
+    <clipPath id="hapticClip">
+      <path d="M 62 232 C 44 239 29 262 26 289 C 24 316 37 341 58 351 C 68 355 75 349 75 339 L 76 244 C 76 234 70 229 62 232 Z"/>
+    </clipPath>
+
+    <!-- Clip for click paddles & full sculpted MX Master 4 body -->
+    <clipPath id="mouseClip">
+      <path d="M 118 44 C 148 50 172 61 181 78 C 191 100 194 145 194 196 C 194 255 196 316 178 354 C 163 382 141 392 115 391 C 86 390 61 372 44 352 C 24 329 15 303 18 275 C 21 247 35 225 50 214 C 51 188 53 156 58 128 C 63 92 74 59 93 48 C 102 42 110 42 118 44 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main sculpted MX Master 4 assembly with drop shadow -->
+  <g filter="url(#drop)">
+    <!-- Sculpted flared outer silhouette enclosing the curved left button wall & thumb apron -->
+    <path d="M 118 44
+             C 148 50 172 61 181 78
+             C 191 100 194 145 194 196
+             C 194 255 196 316 178 354
+             C 163 382 141 392 115 391
+             C 86 390 61 372 44 352
+             C 24 329 15 303 18 275
+             C 21 247 35 225 50 214
+             C 51 188 53 156 58 128
+             C 63 92 74 59 93 48
+             C 102 42 110 42 118 44 Z"
+          fill="url(#bodyGrad)"/>
+
+    <!-- Sculpted curved left thumb-wall & apron shading -->
+    <path d="M 74 120
+             C 66 150 64 188 66 218
+             C 42 228 21 250 18 278
+             C 15 308 27 335 48 357
+             C 62 370 76 378 90 380
+             C 82 352 79 306 81 248
+             L 78 164 Z"
+          fill="url(#apronGrad)" clip-path="url(#mouseClip)"/>
+
+    <!-- Translucent dark resin LMB paddle (extends further forward on left like real MX Master 4) -->
+    <path d="M 118 44 L 118 164 L 68 172 C 70 130 72 87 80 63 C 86 48 98 41 118 44 Z"
+          fill="url(#lmbGrad)" clip-path="url(#mouseClip)"/>
+
+    <!-- Translucent dark resin RMB paddle (angled lower across right nose) -->
+    <path d="M 120 44 C 151 51 173 62 182 79 C 190 96 193 128 194 157 L 120 164 Z"
+          fill="url(#rmbGrad)" clip-path="url(#mouseClip)"/>
+
+    <!-- Clear-resin beveled front edge highlight (distinctive MX Master 4 detail) -->
+    <path d="M 82 62 C 89 49 100 44 118 46 C 146 52 169 62 179 78"
+          fill="none" stroke="#8fa0b8" stroke-opacity="0.48" stroke-width="1.8" stroke-linecap="round"/>
+
+    <!-- Sculpted palm arch specular sheen -->
+    <ellipse cx="134" cy="274" rx="54" ry="88" fill="url(#palmSheen)" clip-path="url(#mouseClip)"/>
+
+    <!-- Diagonal click-paddle seam & center LMB/RMB split groove -->
+    <path d="M 119 45 L 119 164" stroke="#0c1016" stroke-width="1.8"/>
+    <path d="M 120.5 46 L 120.5 163" stroke="#5b697d" stroke-opacity="0.32" stroke-width="0.8"/>
+    <path d="M 74 172 Q 126 163 193 157" fill="none" stroke="#0d1118" stroke-width="1.7"/>
+    <path d="M 76 173.5 Q 126 164.5 192 158.5" fill="none" stroke="#627187" stroke-opacity="0.28" stroke-width="0.8"/>
+
+    <!-- Sculpted ridge line separating thumb cavity from palm dome -->
+    <path d="M 76 122 C 77 170 81 245 83 326 C 85 352 93 372 108 386"
+          fill="none" stroke="#11161e" stroke-width="1.6" stroke-opacity="0.88"/>
+    <path d="M 78 126 C 79 172 83 246 85 326"
+          fill="none" stroke="#7c8ca3" stroke-width="0.9" stroke-opacity="0.24"/>
+
+    <!-- Right-side ergonomic silicone grip seam -->
+    <path d="M 192 164 C 187 224 185 294 168 350"
+          fill="none" stroke="#0f141c" stroke-width="1.2" stroke-opacity="0.55"/>
+
+    <!-- Subtle 'logi' wordmark on LMB lower edge -->
+    <text x="86" y="159" font-family="Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600"
+          fill="#171d26" fill-opacity="0.72" letter-spacing="0.4">logi</text>
+
+    <!-- Recessed MagSpeed scroll wheel well -->
+    <rect x="109" y="86" width="20" height="58" rx="9" fill="#0d1117" stroke="#475365" stroke-opacity="0.45" stroke-width="0.9"/>
+    <!-- Machined steel MagSpeed Main Scroll Wheel -->
+    <rect x="111.5" y="90" width="15" height="50" rx="5.5" fill="url(#steelMain)"/>
+    <g stroke="#505864" stroke-opacity="0.55" stroke-width="0.85">
+      <line x1="112.5" y1="96" x2="125.5" y2="96"/>
+      <line x1="112.5" y1="100" x2="125.5" y2="100"/>
+      <line x1="112.5" y1="104" x2="125.5" y2="104"/>
+      <line x1="112.5" y1="108" x2="125.5" y2="108"/>
+      <line x1="112.5" y1="112" x2="125.5" y2="112"/>
+      <line x1="112.5" y1="118" x2="125.5" y2="118"/>
+      <line x1="112.5" y1="122" x2="125.5" y2="122"/>
+      <line x1="112.5" y1="126" x2="125.5" y2="126"/>
+      <line x1="112.5" y1="130" x2="125.5" y2="130"/>
+      <line x1="112.5" y1="134" x2="125.5" y2="134"/>
+    </g>
+    <rect x="111.5" y="113.5" width="15" height="3" fill="#ffffff" fill-opacity="0.45"/>
+    <rect x="111.5" y="90" width="15" height="50" rx="5.5" fill="url(#steelVertShade)"/>
+
+    <!-- Wheel Mode Shift button (beveled pill below seam) -->
+    <rect x="112.5" y="178" width="13" height="22" rx="4.5" fill="#12171f" stroke="#5a687d" stroke-opacity="0.45" stroke-width="0.9"/>
+    <rect x="114" y="179.5" width="10" height="19" rx="3.5" fill="#2d3542" stroke="#6f7f96" stroke-opacity="0.35" stroke-width="0.7"/>
+    <!-- Battery status LED dot -->
+    <circle cx="119" cy="211" r="1.9" fill="#4f6075"/>
+
+    <!-- Outer silhouette rim drawn cleanly before ridge buttons -->
+    <path d="M 118 44
+             C 148 50 172 61 181 78
+             C 191 100 194 145 194 196
+             C 194 255 196 316 178 354
+             C 163 382 141 392 115 391
+             C 86 390 61 372 44 352
+             C 24 329 15 303 18 275
+             C 21 247 35 225 50 214
+             C 51 188 53 156 58 128
+             C 63 92 74 59 93 48
+             C 102 42 110 42 118 44 Z"
+          fill="none" stroke="#6c7d94" stroke-opacity="0.45" stroke-width="1.1"/>
+
+    <!-- LEFT SIDE RIDGE CONTROLS (all cleanly seated inside the sculpted left wall!) -->
+    <!-- Recessed groove holding the 3 slim side buttons -->
+    <path d="M 61 132 C 58 158 57 186 58 219" fill="none" stroke="#0d1118" stroke-width="10.5" stroke-linecap="round"/>
+
+    <!-- 1. Front-most side button: Gesture button (ahead of thumb wheel) -->
+    <rect x="57.5" y="133" width="8.2" height="22" rx="4" transform="rotate(6 61.5 144)"
+          fill="url(#pillGrad)" stroke="#708199" stroke-opacity="0.52" stroke-width="0.8"/>
+
+    <!-- 2. Forward side button (under front half of thumb wheel) -->
+    <rect x="54.5" y="165" width="8.2" height="22" rx="4" transform="rotate(2 58.5 176)"
+          fill="url(#pillGrad)" stroke="#708199" stroke-opacity="0.52" stroke-width="0.8"/>
+
+    <!-- 3. Back side button (under rear half of thumb wheel, cleanly above Haptic panel!) -->
+    <rect x="54.2" y="192" width="8.2" height="22" rx="4"
+          fill="url(#pillGrad)" stroke="#708199" stroke-opacity="0.52" stroke-width="0.8"/>
+
+    <!-- 4. Protruding brushed-aluminum Thumb Wheel on the upper ridge beside Forward & Back -->
+    <rect x="66.5" y="160" width="14" height="63" rx="6.5" fill="#131922" stroke="#536175" stroke-opacity="0.4" stroke-width="0.8"/>
+    <!-- Sculpted rear thumb-wheel housing cap (matching MX Master 4 photo) -->
+    <rect x="68" y="206" width="11" height="15" rx="5.5" fill="#313946"/>
+    <!-- Machined silver cylinder -->
+    <rect x="66.5" y="163" width="13.5" height="47" rx="4" fill="url(#steelThumb)"/>
+    <g stroke="#5b6470" stroke-opacity="0.52" stroke-width="0.8">
+      <line x1="67" y1="168" x2="79.5" y2="168"/>
+      <line x1="67" y1="171.5" x2="79.5" y2="171.5"/>
+      <line x1="67" y1="175" x2="79.5" y2="175"/>
+      <line x1="67" y1="178.5" x2="79.5" y2="178.5"/>
+      <line x1="67" y1="182" x2="79.5" y2="182"/>
+      <line x1="67" y1="190" x2="79.5" y2="190"/>
+      <line x1="67" y1="193.5" x2="79.5" y2="193.5"/>
+      <line x1="67" y1="197" x2="79.5" y2="197"/>
+      <line x1="67" y1="200.5" x2="79.5" y2="200.5"/>
+      <line x1="67" y1="204" x2="79.5" y2="204"/>
+    </g>
+    <!-- Signature bright center split groove on MX Master 4 thumb wheel -->
+    <rect x="66.5" y="184.5" width="13.5" height="3.2" fill="#ffffff" fill-opacity="0.55"/>
+    <line x1="66.5" y1="186" x2="80" y2="186" stroke="#3c4450" stroke-width="0.8"/>
+    <rect x="66.5" y="163" width="13.5" height="47" rx="4" fill="url(#steelVertShade)" opacity="0.58"/>
+
+    <!-- 5. Haptic Sense Panel / Actions Ring pad (inset D-shaped thumb rest below Back button) -->
+    <path d="M 62 232 C 44 239 29 262 26 289 C 24 316 37 341 58 351 C 68 355 75 349 75 339 L 76 244 C 76 234 70 229 62 232 Z"
+          fill="url(#hapticGrad)" stroke="#0e131a" stroke-width="1.8"/>
+    <path d="M 62 233.5 C 45 240 30.5 263 27.5 289 C 25.5 315 38 339.5 58 349.5"
+          fill="none" stroke="#62738a" stroke-opacity="0.30" stroke-width="0.9"/>
+
+    <!-- Concentric haptic ripple texture inside the thumb rest -->
+    <g clip-path="url(#hapticClip)" fill="none" stroke="#536277" stroke-opacity="0.24" stroke-width="1.1">
+      <circle cx="53" cy="264" r="14"/>
+      <circle cx="53" cy="264" r="22"/>
+      <circle cx="53" cy="264" r="30"/>
+      <circle cx="53" cy="264" r="38"/>
+      <circle cx="53" cy="264" r="46"/>
+      <circle cx="53" cy="264" r="54"/>
+      <circle cx="53" cy="264" r="62"/>
+      <circle cx="53" cy="264" r="70"/>
+      <circle cx="53" cy="264" r="78"/>
+    </g>
+
+    <!-- Signature 8-dot circular Actions Ring glyph on the Haptic Sense Panel -->
+    <g fill="#9fb0c8" fill-opacity="0.88">
+      <circle cx="53" cy="257" r="1.45"/>
+      <circle cx="58" cy="259" r="1.45"/>
+      <circle cx="60" cy="264" r="1.45"/>
+      <circle cx="58" cy="269" r="1.45"/>
+      <circle cx="53" cy="271" r="1.45"/>
+      <circle cx="48" cy="269" r="1.45"/>
+      <circle cx="46" cy="264" r="1.45"/>
+      <circle cx="48" cy="259" r="1.45"/>
+    </g>
+  </g>
+</svg>

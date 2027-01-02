@@ -6,3 +6,7 @@
 /knurlgui
 .DS_Store
 /dist/
+site/node_modules/
+site/dist/
+site/.astro/
+.hallmark/
