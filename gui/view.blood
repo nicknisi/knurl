@@ -201,11 +201,30 @@ priv fn pick_file_path(kind: str) -> Option<str> needs { GuiPreview } {
     if s.is_empty() { .None } else { .Some(s) }
 }
 
+priv fn cache_overlay_aspect(mut state: Editor, path: str) needs { GuiPreview } {
+    let trimmed = path.trim()
+    if trimmed.is_empty() { return }
+    let wh: [u32; 2] = [0u32, 0u32]
+    if GuiPreview.image_size(trimmed, mut wh) && wh[0] > 0u32 && wh[1] > 0u32 {
+        state.cam_ov_aspects.insert(trimmed, wh[0].to_f64() / wh[1].to_f64())
+    }
+}
+
+priv fn ensure_overlay_aspects(mut state: Editor) needs { GuiPreview } {
+    let missing = Vec.new<str>()
+    for k in state.cfg.camera.overlays.keys_view() {
+        let .Some(ov) = state.cfg.camera.overlays.get_view(k) else { continue }
+        if !state.cam_ov_aspects.contains(ov.path) { missing.push(ov.path.clone()) }
+    }
+    for p in missing { cache_overlay_aspect(mut state, p) }
+}
+
 priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc, GuiPreview } {
     if msg is .CheckFile {
         let revision = state.revision
         reload(mut state)
+        if revision != state.revision { ensure_overlay_aspects(mut state) }
         if state.cameras && state.panel.pending.is_empty() && !state.locked &&
             (revision != state.revision || GuiPreview.inventory_changed()) {
             request_lights(mut state, "camera-list", mut cmds)
@@ -237,10 +256,14 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
     }
     if msg is .CamPickOverlay {
         if pick_file_path("overlay") is .Some(chosen) {
+            cache_overlay_aspect(mut state, chosen)
             update(mut state, .CamAddOverlayFile { path: chosen })
             if state.cam_ipc_saved { cam_ipc_reload() }
         }
         return cmds
+    }
+    if msg is .CamAddOverlay {
+        cache_overlay_aspect(mut state, state.cam_new_ov_path)
     }
     if msg is .CamPickBgImage {
         if pick_file_path("background") is .Some(chosen) {
@@ -258,15 +281,9 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
         }
         return cmds
     }
-    if msg is .CamDrag { key, value } {
-        let k = key.clone()
-        update(mut state, .CamDrag { key: k.clone(), value })
-        cam_ipc_drag(state, k, value)
-        return cmds
-    }
-    if msg is .CamDragCancel {
-        update(mut state, .CamDragCancel)
-        cam_ipc_clear_preview()
+    if msg is .CamDrag { .. } || msg is .CamDragCancel || msg is .CamOvDragMove { .. } || msg is .CamOvDragCancel {
+        let ipc = apply_camera_ipc_msg(mut state, move msg)
+        cam_ipc_send(ipc)
         return cmds
     }
     let refresh = msg is .ShowLights
@@ -274,9 +291,12 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
     let want_uvc = msg is .CamRefreshControls || (msg is .CamTab { tab } && tab == 1u8) || msg is .CamSelectProfile { .. }
     let app = msg is .AddApp
     let rec = msg is .StartRecord
-    update(mut state, move msg)
-    if state.cam_ipc_saved { cam_ipc_reload() }
-    if cameras { request_lights(mut state, "camera-list", mut cmds) }
+    let ipc = apply_camera_ipc_msg(mut state, move msg)
+    cam_ipc_send(ipc)
+    if cameras {
+        ensure_overlay_aspects(mut state)
+        request_lights(mut state, "camera-list", mut cmds)
+    }
     if want_uvc && std.os.macos() {
         let pid = active_cam_profile_id(state)
         if pid != "builtin" {
@@ -298,6 +318,7 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, GuiPreview, DeviceAssets, ScrollPreferences } {
         let s = start(config_path())
+        ensure_overlay_aspects(mut s)
         s.native_natural = ScrollPreferences.natural()
         let arg1 = std.os.args().get_cloned(1) ?? ""
         let open_camera = !s.locked && (s.cameras || arg1 == "camera" || arg1 == "camera:scene" || arg1 == "camera:camera" || arg1 == "camera:sources")

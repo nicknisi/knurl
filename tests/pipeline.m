@@ -365,6 +365,44 @@ static void test_background_modes(KnPipeline *pipe) {
     printf("PASS: test_background_modes (blur and solid color)\n");
 }
 
+static void test_overlay_resize_cache(KnPipeline *pipe, NSString *tmpDir) {
+    NSString *pngPath = [tmpDir stringByAppendingPathComponent:@"resize.png"];
+    write_solid_png(pngPath, 128, 128, 0, 255, 0, 255);
+
+    NSString *svgPath = [tmpDir stringByAppendingPathComponent:@"resize.svg"];
+    NSString *svg =
+        @"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\">"
+         "<rect x=\"0\" y=\"0\" width=\"200\" height=\"100\" fill=\"#00ff00\"/>"
+         "</svg>";
+    assert([svg writeToFile:svgPath atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+
+    CVPixelBufferRef src = create_bgra_buffer(1280, 720);
+    CVPixelBufferRef dst = create_bgra_buffer(1280, 720);
+    fill_half_red_half_blue(src);
+
+    // Step across 40 distinct scales (> kKnMaxCacheEntries) to exercise GPU base-image scaling.
+    for (int i = 0; i < 40; i++) {
+        double sc = 0.10 + (double)i * 0.015;
+        NSString *json = [NSString stringWithFormat:
+            @"{\"overlays\":["
+             "{\"path\":\"%@\",\"x\":0.05,\"y\":0.05,\"scale\":%.4f,\"opacity\":1.0},"
+             "{\"path\":\"%@\",\"x\":0.50,\"y\":0.10,\"scale\":%.4f,\"opacity\":1.0}"
+             "]}", pngPath, sc, svgPath, sc];
+        assert(kn_pipeline_configure(pipe, json.UTF8String));
+        assert(kn_pipeline_render(pipe, src, dst));
+    }
+
+    // Verify final scale (0.10 + 39*0.015 = 0.685) placed PNG and SVG accurately.
+    RGBA pngPx = sample_pixel(dst, (size_t)(0.10 * 1280), (size_t)(0.10 * 720));
+    assert(pngPx.g > 200 && pngPx.r < 40 && pngPx.b < 40);
+    RGBA svgPx = sample_pixel(dst, (size_t)(0.65 * 1280), (size_t)(0.20 * 720));
+    assert(svgPx.g > 200 && svgPx.r < 40 && svgPx.b < 40);
+
+    CVPixelBufferRelease(src);
+    CVPixelBufferRelease(dst);
+    printf("PASS: test_overlay_resize_cache\n");
+}
+
 int main(void) {
     @autoreleasepool {
         char tmpl[] = "/tmp/knurl_pipeline_test_XXXXXX";
@@ -382,6 +420,7 @@ int main(void) {
         test_mirror_and_overlay_invariance(pipe, tmpDir);
         test_svg_overlay(pipe, tmpDir);
         test_background_modes(pipe);
+        test_overlay_resize_cache(pipe, tmpDir);
 
         kn_pipeline_destroy(pipe);
 
