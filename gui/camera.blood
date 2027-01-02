@@ -183,7 +183,7 @@ priv fn preview_status_text(s: Editor) -> (str, u32) {
     if s.cam_preview_status == 3u32 { return ("Extension not set up", WARN) }
     if s.cam_preview_status == 4u32 { return ("Allow Camera in System Settings", WARN) }
     if s.cam_preview_status == 2u32 {
-        let dims = if s.cam_preview_w > 0u32 { "${s.cam_preview_w} x ${s.cam_preview_h} · 30 fps" } else { "30 fps" }
+        let dims = "${s.cam_preview_w} x ${s.cam_preview_h} · ${s.cam_preview_fps} fps"
         if s.cam_preview_black { return ("Waiting for video", AMBER) }
         if s.cam_preview_shared { return ("Live · $dims (shared)", TUSK) }
         return ("Live · $dims", TUSK)
@@ -205,7 +205,7 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
     scene_tabs_bar(s, mut v)
 
     let inner_w = std.num.max(360.0, w - 48.0)
-    let max_h = std.num.max(180.0, h - 415.0)
+    let max_h = std.num.max(180.0, h - 455.0)
     let pw = std.num.min(inner_w - 24.0, max_h * 16.0 / 9.0)
     let ph = pw * 9.0 / 16.0
     let (st_text, st_color) = preview_status_text(s)
@@ -262,6 +262,20 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
                     }
                     ghost(mut v, "pause", if s.cam_preview_on { "Pause" } else { "Resume" }, .CamPreviewToggle)
                     ghost(mut v, "popout", "Pop out", .CamPreviewOpen)
+                }
+            }
+            if std.os.macos() && on && !s.cam_preview_shared {
+                let prefer60 = s.cfg.camera.fps == .Some(60)
+                v.row("rate", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.label_styled("Frame rate", v.style(strong()))
+                    segments(mut v, "fps", fixed(142.0), ["30 fps", "60 fps"], .Some(if prefer60 { 1 } else { 0 })) { i =>
+                        Msg.CamFrameRate { fps: if i == 1 { 60 } else { 30 } }
+                    }
+                    let hint = if s.cam_preview_w == 3840u32 { "4K uses 30 fps." }
+                        else if prefer60 && s.cam_preview_live && !s.cam_preview_black && s.cam_preview_fps == 30u32 {
+                            "Using 30 fps on this source."
+                        } else { "60 fps when supported." }
+                    v.text("hint", hint, v.style(faint()))
                 }
             }
             if std.os.macos() && s.cam_preview_status == 2u32 && s.cam_preview_mask == 1u32 {

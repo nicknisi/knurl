@@ -170,7 +170,8 @@ void kn_cam_stop(void) {
     blank();
 }
 
-bool kn_cam_open(const uint8_t *wanted, size_t n) {
+bool kn_cam_open(const uint8_t *wanted, size_t n, int32_t fps) {
+    (void)fps; // V4L2 loopback keeps its existing fixed format.
     glob_t nodes = {0};
     glob("/sys/class/video4linux/video*", 0, NULL, &nodes);
     const char *match = NULL;

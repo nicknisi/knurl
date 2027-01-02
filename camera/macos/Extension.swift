@@ -9,8 +9,10 @@ let sourceID = UUID(uuidString: "734C20BA-6FDC-49E2-9D89-62C8315BE107")!
 let sinkID = UUID(uuidString: "05970D96-F466-4E49-8025-AEDF0F8118E9")!
 let demand = CMIOExtensionProperty(rawValue: "4cc_knrq_glob_0000")
 let activeFormatProp = CMIOExtensionProperty(rawValue: "4cc_knrf_glob_0000")
+let frameRateProp = CMIOExtensionProperty(rawValue: "4cc_knfp_glob_0000")
 let readerCountProp = CMIOExtensionProperty(rawValue: "4cc_knrc_glob_0000")
 let duration = CMTime(value: 1, timescale: 30)
+let fastDuration = CMTime(value: 1, timescale: 60)
 
 // CMIO can omit signingID even for the signed host. Verify the running
 // producer against the extension's own team and the host identifier instead.
@@ -76,10 +78,10 @@ final class Frames {
         return buffer
     }
 
-    func sample(_ image: CVPixelBuffer?, formatIndex: Int = 1, _ time: CMTime) -> CMSampleBuffer? {
+    func sample(_ image: CVPixelBuffer?, formatIndex: Int = 1, _ time: CMTime, interval: CMTime = duration) -> CMSampleBuffer? {
         guard formats.indices.contains(formatIndex) else { return nil }
         let format = formats[formatIndex]
-        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
+        var timing = CMSampleTimingInfo(duration: interval, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         var result: CMSampleBuffer?
         let valid = image.map { CMVideoFormatDescriptionMatchesImageBuffer(format, imageBuffer: $0) } ?? false
         let buffer = valid ? image! : blackBuffer(for: formatIndex)
@@ -104,9 +106,11 @@ final class Port: NSObject, CMIOExtensionStreamSource {
     }
 
     var formats: [CMIOExtensionStreamFormat] {
-        camera.frames.formats.map {
-            CMIOExtensionStreamFormat(formatDescription: $0, maxFrameDuration: duration,
-                                      minFrameDuration: duration, validFrameDurations: nil)
+        camera.frames.formats.map { format in
+            let fast = format.dimensions.width <= 1920
+            return CMIOExtensionStreamFormat(formatDescription: format, maxFrameDuration: duration,
+                                             minFrameDuration: fast ? fastDuration : duration,
+                                             validFrameDurations: fast ? [duration, fastDuration] : nil)
         }
     }
     var availableProperties: Set<CMIOExtensionProperty> {
@@ -116,7 +120,7 @@ final class Port: NSObject, CMIOExtensionStreamSource {
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let result = CMIOExtensionStreamProperties(dictionary: [:])
         result.activeFormatIndex = output ? camera.activeFormatIndex : camera.sinkFormatIndex
-        result.frameDuration = duration
+        result.frameDuration = camera.interval
         if !output {
             result.sinkBufferQueueSize = 3
             result.sinkBuffersRequiredForStartup = 1
@@ -168,6 +172,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     let frames = Frames()
     var activeFormatIndex = 1
     var sinkFormatIndex = 1
+    private(set) var interval = duration
     private var device: CMIOExtensionDevice?
     private lazy var source = Port(self, output: true)
     private lazy var sink = Port(self, output: false)
@@ -189,7 +194,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     }
 
     var availableProperties: Set<CMIOExtensionProperty> {
-        [.deviceModel, .deviceTransportType, demand, activeFormatProp, readerCountProp]
+        [.deviceModel, .deviceTransportType, demand, activeFormatProp, frameRateProp, readerCountProp]
     }
     func deviceProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionDeviceProperties {
         let result = CMIOExtensionDeviceProperties(dictionary: [:])
@@ -197,6 +202,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
         result.transportType = 0x76697274 // 'virt'
         if properties.contains(demand) { result.setPropertyState(demandState, forProperty: demand) }
         if properties.contains(activeFormatProp) { result.setPropertyState(formatState, forProperty: activeFormatProp) }
+        if properties.contains(frameRateProp) { result.setPropertyState(rateState, forProperty: frameRateProp) }
         if properties.contains(readerCountProp) { result.setPropertyState(readerCountState, forProperty: readerCountProp) }
         return result
     }
@@ -206,6 +212,9 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     }
     private var formatState: CMIOExtensionPropertyState<AnyObject> {
         CMIOExtensionPropertyState(value: String(activeFormatIndex) as NSString)
+    }
+    private var rateState: CMIOExtensionPropertyState<AnyObject> {
+        CMIOExtensionPropertyState(value: String(interval.timescale) as NSString)
     }
     private var activeReaderCount: Int {
         max(readers, source.stream.streamingClients.count)
@@ -218,21 +227,39 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
         guard Frames.resolutions.indices.contains(index) else { return }
         activeFormatIndex = index
         sinkFormatIndex = index
+        if frames.formats[index].dimensions.width > 1920 { setInterval(duration) }
         if let image = latest, !CMVideoFormatDescriptionMatchesImageBuffer(frames.formats[index], imageBuffer: image) {
             latest = nil
         }
         device?.notifyPropertiesChanged([activeFormatProp: formatState])
     }
 
+    // Follow the signed producer's negotiated cadence, not the user's preference
+    // alone. A fallback camera may only be delivering 30 frames per second.
+    func setInterval(_ requested: CMTime) {
+        let next = requested == fastDuration && frames.formats[activeFormatIndex].dimensions.width <= 1920
+            ? fastDuration : duration
+        guard next != interval else { return }
+        interval = next
+        scheduleFrames()
+        guard let device else { return }
+        device.notifyPropertiesChanged([frameRateProp: rateState])
+        let state = CMIOExtensionPropertyState<AnyObject>(value: CMTimeCopyAsDictionary(next, allocator: nil))
+        source.stream.notifyPropertiesChanged([.streamFrameDuration: state])
+        sink.stream.notifyPropertiesChanged([.streamFrameDuration: state])
+    }
+    private func scheduleFrames() {
+        timer?.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / Int(interval.timescale)))
+    }
     func start() {
         readers += 1
         lastPublishedReaders = activeReaderCount
         device?.notifyPropertiesChanged([demand: demandState, readerCountProp: readerCountState])
         guard readers == 1 else { return }
         let clock = DispatchSource.makeTimerSource(queue: .main)
-        clock.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / 30))
         clock.setEventHandler { [weak self] in self?.send() }
         timer = clock
+        scheduleFrames()
         clock.resume()
     }
     func stop() {
@@ -249,6 +276,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
         generation += 1
         latest = nil
         receiving = false
+        setInterval(duration)
     }
     private func send() {
         guard readers > 0 else { return }
@@ -267,6 +295,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
                         guard let self, expected == self.generation else { return }
                         self.receiving = false
                         guard let sample else { return }
+                        self.setInterval(sample.duration)
                         self.latest = sample.imageBuffer
                         self.lastFrame = DispatchTime.now().uptimeNanoseconds
                         self.sink.stream.notifyScheduledOutputChanged(
@@ -277,7 +306,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
         } else if receiving || latest != nil { resetInput() }
         if now &- lastFrame > 200_000_000 { latest = nil }
         let time = CMTime(value: Int64(now), timescale: 1_000_000_000)
-        if let sample = frames.sample(latest, formatIndex: activeFormatIndex, time) {
+        if let sample = frames.sample(latest, formatIndex: activeFormatIndex, time, interval: interval) {
             source.stream.send(sample, discontinuity: [], hostTimeInNanoseconds: now)
         }
     }

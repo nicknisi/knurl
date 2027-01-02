@@ -10,7 +10,7 @@ int32_t kn_gui_preview_poll(uint8_t *out_bgra, size_t cap,
                             uint64_t *seq_io, size_t seq_len,
                             uint32_t *meta_out, size_t meta_len) {
     (void)out_bgra; (void)cap; (void)seq_io; (void)seq_len;
-    if (meta_out && meta_len >= 6) memset(meta_out, 0, sizeof(uint32_t) * 6);
+    if (meta_out && meta_len >= 7) memset(meta_out, 0, sizeof(uint32_t) * 7);
     return 0;
 }
 bool kn_gui_preview_set_res(int32_t idx) { (void)idx; return false; }

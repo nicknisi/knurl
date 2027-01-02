@@ -7,7 +7,7 @@ priv extern service Video {
     fn start(mode: [u8]) -> i32 = "kn_cam_start"
     fn watch(path: [u8]) = "kn_cam_watch"
     fn tick() -> i32 = "kn_cam_tick"
-    fn open(id: [u8]) -> bool = "kn_cam_open"
+    fn open(id: [u8], fps: i32) -> bool = "kn_cam_open"
     fn configure(json: [u8]) = "kn_cam_configure"
     fn stop() = "kn_cam_stop"
     fn close() = "kn_cam_close"
@@ -181,6 +181,7 @@ priv fn load(path: str, managed: bool) -> Option<CameraConfig> needs { std.sys.F
 priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
     Video.watch(path)
     let current = ""
+    let current_fps = 30i32
     let current_builtin = false
     let retry = Map.new<str, u64>()
     let refresh: u64 = 0
@@ -223,14 +224,16 @@ priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std
         let live = if need_live { inventory() ?? [] } else { Vec.new<LiveCamera>() }
         let _ = reconcile_cameras(mut cfg, live)
         let available = candidates(cfg, live)
+        let fps = cfg.fps ?? 30
         let selected = false
         let switched = false
         for item in available {
             if (retry.lookup(item.id) ?? 0) > now { continue }
-            if current == item.id { selected = true; break }
+            if current == item.id && current_fps == fps { selected = true; break }
             if current != "" { Video.stop(); current = ""; current_builtin = false; last_configured = "" }
-            if Video.open(item.id) {
+            if Video.open(item.id, fps) {
                 current = item.id.clone()
+                current_fps = fps
                 label = item.name.clone()
                 current_builtin = item.builtin
                 selected = true

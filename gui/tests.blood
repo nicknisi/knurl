@@ -1,5 +1,29 @@
 namespace knurlgui
 
+test "camera frame rate saves the preference, not the current fallback" {
+    provide { std.sys.MemFs } {
+        let path = "/rate.json"
+        std.sys.write_text(path, r#"{"camera":{"enabled":true,"fallback_builtin":true}}"#)?
+        let s = start(path)
+        assert (s.cfg.camera.fps ?? 30) == 30
+        update(mut s, .CamFrameRate { fps: 60 })
+        assert start(path).cfg.camera.fps == .Some(60)
+        s.cam_preview_status = 2u32
+        s.cam_preview_w = 3840u32
+        s.cam_preview_h = 2160u32
+        assert s.cam_preview_fps == 30u32
+        let status = preview_status_text(s).0
+        assert status.contains(if std.os.macos() { "30 fps" } else { "macOS-only" })
+        s.cam_preview_shared = true
+        update(mut s, .CamFrameRate { fps: 30 })
+        assert start(path).cfg.camera.fps == .Some(60)
+        s.cam_preview_shared = false
+        update(mut s, .CamFrameRate { fps: 30 })
+        assert start(path).cfg.camera.fps.is_none()
+        assert camera_problem(CameraConfig { fps: .Some(45) }) != ""
+    }
+}
+
 test "camera scan repairs stale ports and duplicate sources before Add" {
     provide { std.sys.MemFs } {
         let path = "/sources.json"

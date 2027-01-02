@@ -279,17 +279,18 @@ void kn_gui_preview_stop(void) {
     }
 }
 
-// meta_out[6]: [0]=status, [1]=streamW, [2]=streamH, [3]=shared(>1 readers), [4]=resMask, [5]=isBlack
+// meta_out: status, streamW, streamH, shared, resMask, isBlack, actual fps.
 int32_t kn_gui_preview_poll(uint8_t *out_bgra, size_t cap,
                             uint64_t *seq_io, size_t seq_len,
                             uint32_t *meta_out, size_t meta_len) {
     @autoreleasepool {
         if (!gPreview) {
-            if (meta_out && meta_len >= 6) memset(meta_out, 0, sizeof(uint32_t) * 6);
+            if (meta_out && meta_len >= 7) memset(meta_out, 0, sizeof(uint32_t) * 7);
             return 0;
         }
         if (gPreview->_cmioDev == kCMIOObjectUnknown) gPreview->_cmioDev = findKnurlCmioDevice();
         uint32_t shared = knurlReaderCount(gPreview->_cmioDev) > 1 ? 1u : 0u;
+        if (meta_out && meta_len >= 7) meta_out[6] = cmioGetString(gPreview->_cmioDev, 'knfp').intValue;
         int32_t copied = 0;
         os_unfair_lock_lock(&gPreview->_lock);
         if (meta_out && meta_len >= 6) {

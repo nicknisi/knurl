@@ -47,6 +47,7 @@ priv struct Editor {
     cam_preview_status: u32 = 0u32
     cam_preview_w: u32 = 0u32
     cam_preview_h: u32 = 0u32
+    cam_preview_fps: u32 = 30u32
     cam_preview_shared: bool = false
     cam_preview_mask: u32 = 0u32
     cam_preview_black: bool = false
@@ -66,6 +67,7 @@ priv enum Msg {
     CamPreviewOpen
     CamPreviewToggle
     CamPreviewRes { index: u64 }
+    CamFrameRate { fps: i32 }
     CamRefreshControls
     CamSelectProfile { id: str }
     CamSelectScene { name: str }
@@ -449,6 +451,13 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
         .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); return }
         .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; sync_camera_drafts(mut s); return }
         .CamPreviewToggle => { s.cam_preview_on = !s.cam_preview_on; return }
+        .CamFrameRate { fps } => {
+            if s.cam_preview_shared || (s.cfg.camera.fps ?? 30) == fps { return }
+            let next = s.cfg.camera.clone()
+            next.fps = if fps == 30 { .None } else { .Some(fps) }
+            save_camera(mut s, next)
+            return
+        }
         .CamPreviewOpen | .CamPreviewRes { .. } | .CamRefreshControls | .CamPickLut | .CamPickBgImage | .CamPickOverlay => return
         .CamStartNewScene => { s.cam_adding_scene = true; s.cam_new_scene = ""; s.cam_rev += 1; return }
         .CamCancelNewScene => { s.cam_adding_scene = false; s.cam_new_scene = ""; return }

@@ -37,7 +37,8 @@ int32_t kn_cam_tick(void) {
     return 1;
 }
 
-bool kn_cam_open(const uint8_t *id, size_t n) {
+bool kn_cam_open(const uint8_t *id, size_t n, int32_t fps) {
+    assert(fps == 30);
     assert(!active);
     if (n == 8 && !memcmp(id, "usb:desk", n)) active = 'd';
     else if (n == 12 && !memcmp(id, "mac:built-in", n)) active = 'l';

@@ -92,6 +92,7 @@ priv struct SceneConfig {
 priv struct CameraConfig {
     sources: Vec<Camera> = []
     enabled: bool = false
+    @std.Json(omit_empty) fps: Option<i32> = .None
     @std.Json(omit_empty) fallback_builtin: Option<bool> = .None
     @std.Json(omit_empty) active_scene: str = ""
     @std.Json(omit_empty) active_overlays: Vec<str> = []
@@ -224,6 +225,7 @@ priv fn reconcile_cameras(mut cfg: CameraConfig, live: Vec<LiveCamera>) -> Map<s
 }
 
 priv fn camera_problem(cfg: CameraConfig) -> str {
+    if cfg.fps is .Some(fps) && fps != 30 && fps != 60 { return "Camera frame rate must be 30 or 60 fps" }
     if cfg.enabled && cfg.sources.is_empty() && !camera_fallback_builtin(cfg) {
         return "Add a camera before enabling Knurl Camera"
     }

@@ -13,8 +13,6 @@
 - (NSArray *)videoSupportedFrameRateRanges { return @[self]; }
 - (double)minFrameRate { return 1 / CMTimeGetSeconds(self.maxFrameDuration); }
 - (double)maxFrameRate { return 1 / CMTimeGetSeconds(self.minFrameDuration); }
-- (BOOL)lockForConfiguration:(NSError **)error { (void)error; return YES; }
-- (void)unlockForConfiguration {}
 - (void)setActiveFormat:(id)format { assert(format == self); }
 @end
 
@@ -27,14 +25,21 @@ int main(void) {
         // The Link 2C reports 30.00 fps, but rejects 1/30.
         CMTime link = CMTimeMake(1000000, 30000030);
         dev.minFrameDuration = dev.maxFrameDuration = link;
-        selectDeviceFormat((id)dev, 1920, 1080);
+        assert(selectDeviceFormat((id)dev, 1920, 1080, 60) == 30);
         assert(CMTimeCompare(dev.activeVideoMinFrameDuration, link) == 0);
         assert(CMTimeCompare(dev.activeVideoMaxFrameDuration, link) == 0);
         dev.minFrameDuration = CMTimeMake(1, 60);
         dev.maxFrameDuration = CMTimeMake(1, 24);
-        selectDeviceFormat((id)dev, 1920, 1080);
+        assert(selectDeviceFormat((id)dev, 1920, 1080, 30) == 30);
         assert(CMTimeCompare(dev.activeVideoMinFrameDuration, CMTimeMake(1, 30)) == 0);
         assert(CMTimeCompare(dev.activeVideoMaxFrameDuration, CMTimeMake(1, 30)) == 0);
+        assert(selectDeviceFormat((id)dev, 3840, 2160, 60) == 30);
+        assert(selectDeviceFormat((id)dev, 1280, 720, 60) == 60);
+        CMTime fast = CMTimeMake(1000000, 60000240);
+        dev.minFrameDuration = dev.maxFrameDuration = fast;
+        assert(selectDeviceFormat((id)dev, 1920, 1080, 60) == 60);
+        assert(CMTimeCompare(dev.activeVideoMinFrameDuration, fast) == 0);
+        assert(CMTimeCompare(dev.activeVideoMaxFrameDuration, fast) == 0);
         CFRelease(format);
         puts("Camera fixed and continuous capture timing passed");
     }

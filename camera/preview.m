@@ -321,18 +321,8 @@ static NSInteger readReaderCount(CMIODeviceID dev) {
     BOOL shared = readReaderCount(self.cmioDevice) > 1;
 
     CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(self.device.activeFormat.formatDescription);
-    double fps = 0.0;
-    CMTime minDur = self.device.activeVideoMinFrameDuration;
-    if (CMTIME_IS_VALID(minDur) && minDur.value > 0 && minDur.timescale > 0) {
-        fps = (double)minDur.timescale / (double)minDur.value;
-    } else {
-        AVFrameRateRange *range = self.device.activeFormat.videoSupportedFrameRateRanges.firstObject;
-        if (range) fps = range.maxFrameRate;
-    }
-
-    NSString *status = fps > 0.0
-        ? [NSString stringWithFormat:@"%d x %d \u00b7 %ld fps", dims.width, dims.height, lround(fps)]
-        : [NSString stringWithFormat:@"%d x %d", dims.width, dims.height];
+    int fps = cmioString(self.cmioDevice, 'knfp').intValue == 60 ? 60 : 30;
+    NSString *status = [NSString stringWithFormat:@"%d x %d \u00b7 %d fps", dims.width, dims.height, fps];
     if (shared) status = [status stringByAppendingString:@" (shared)"];
     self.statusLabel.stringValue = status;
 
