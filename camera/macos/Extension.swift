@@ -194,6 +194,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     func setActiveFormat(_ index: Int) {
         guard Frames.resolutions.indices.contains(index) else { return }
         activeFormatIndex = index
+        sinkFormatIndex = index
         if let image = latest, !CMVideoFormatDescriptionMatchesImageBuffer(frames.formats[index], imageBuffer: image) {
             latest = nil
         }

@@ -586,6 +586,20 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         let badge = disk3.camera.overlays.get_view("workos-badge")
         assert badge is .Some(b) && b.scale == .Some(0.18) && b.x == .Some(0.78) && b.y == .Some(0.05)
 
+        // Upgrading a disconnected legacy port-based mac: entry replaces it in-place
+        update(mut s, .AddCamera { item: Camera { id: "mac:oldport", name: "Elgato Facecam 4K" } })
+        s.inventory = [Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" }]
+        update(mut s, .AddCamera { item: Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" } })
+        let disk_up = start(path).cfg
+        let elgato_count = 0u64
+        for src in disk_up.camera.sources {
+            if src.name == "Elgato Facecam 4K" {
+                elgato_count += 1
+                assert src.id == "usb:0fd9:0098"
+            }
+        }
+        assert elgato_count == 1
+
         // All three Camera inspector tabs render cleanly alongside the live video stage
         let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
         w.prefer(.Instant)
