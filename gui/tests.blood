@@ -576,7 +576,17 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         assert valid_camera_action("camera:overlay:logo:toggle", disk.camera)
         assert !valid_camera_action("camera:scene:missing", disk.camera)
 
-        // All three Camera sub-tabs render cleanly in headless UI
+        // File-picker overlay addition derives clean labels and placement presets work in one click
+        update(mut s, .CamAddOverlayFile { path: "~/.config/knurl/overlays/WorkOS Badge.svg" })
+        let disk2 = start(path).cfg
+        assert disk2.camera.overlays.contains("workos-badge")
+        assert camera_active_overlays(disk2.camera).contains("workos-badge")
+        update(mut s, .CamOverlayPlace { name: "workos-badge", preset: "tr" })
+        let disk3 = start(path).cfg
+        let badge = disk3.camera.overlays.get_view("workos-badge")
+        assert badge is .Some(b) && b.scale == .Some(0.18) && b.x == .Some(0.78) && b.y == .Some(0.05)
+
+        // All three Camera inspector tabs render cleanly alongside the live video stage
         let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
         w.prefer(.Instant)
         let sh = ui.FakeShell {}

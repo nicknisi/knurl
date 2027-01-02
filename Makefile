@@ -77,8 +77,9 @@ test: all
 	        clang -fobjc-arc -Wall -Wextra -Werror camera/pipeline.m tests/pipeline.m -framework Foundation -framework AppKit \
 	            -framework CoreImage -framework CoreVideo -framework Vision -framework ImageIO -o "$$tmp/pipeline"; "$$tmp/pipeline"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only camera/preview.m; \
+	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only gui/preview_mac.m; \
 	        xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
 	        "$$tmp/frames" ;; \
-	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c; \
+	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c gui/preview_stub.c; \
 	         clang -Wall -Wextra -Werror tests/frames.c -o "$$tmp/frames"; "$$tmp/frames" ;; \
 	esac

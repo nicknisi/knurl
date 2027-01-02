@@ -69,10 +69,15 @@ with tempfile.TemporaryDirectory(dir=dist) as tmp:
     (app / "Contents/Resources").mkdir()
     shutil.copyfile(root / "brand/knurl.icns", app / "Contents/Resources/knurl.icns")
     shutil.copy2(root / "knurl-camera", binaries / "KnurlDesktop")
+    gui_entitlements = Path(tmp) / "knurl-gui.entitlements"
+    gui_entitlements.write_bytes(plistlib.dumps({"com.apple.security.device.camera": True}))
     for src, name in (("knurl", "knurl"), ("gui/knurlgui", "knurl-gui")):
         shutil.copy2(root / src, binaries / name)
-        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", identity or "-",
-                        binaries / name], check=True)
+        cmd = ["codesign", "--force", "--options", "runtime", "--sign", identity or "-"]
+        if name == "knurl-gui":
+            cmd.extend(["--entitlements", str(gui_entitlements)])
+        cmd.append(str(binaries / name))
+        subprocess.run(cmd, check=True)
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
                     "-target", "arm64-apple-macosx15.0", "-O", root / "camera/macos/Extension.swift",
                     "-o", system / "Contents/MacOS/KnurlCameraExtension"], check=True)

@@ -161,14 +161,16 @@ priv fn draw(s: Editor, mut v: ui.View<Msg>) {
         }
         v.col("main", ui.Box { h: .Fill }) { mut v =>
             let inputs = !s.lighting && !s.cameras
-            let page_w = w - SIDEBAR_W - if inputs { INSPECTOR_W } else { 0.0 }
+            let right_w = if inputs { INSPECTOR_W } else if s.cameras { CAM_INSPECTOR_W } else { 0.0 }
+            let page_w = w - SIDEBAR_W - right_w
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 v.col("page", ui.Box { h: .Fill }) { mut v =>
-                    if s.cameras { camera_view(s, mut v, page_w) }
+                    if s.cameras { camera_stage_view(s, mut v, page_w, h) }
                     else if s.lighting { lights_view(s, mut v, page_w) }
                     else { device_page(s, mut v, page_w, h) }
                 }
                 if inputs { inspector_view(s, s.cfg.devices[s.device], mut v) }
+                else if s.cameras { camera_inspector_view(s, mut v) }
             }
             save_bar(s, mut v)
         }
@@ -191,8 +193,16 @@ priv fn upload_asset(mut sh: ui.Window, id: u32) -> ui.ImageId needs { DeviceAss
     sh.upload_image(buf.view_of(), w, h)
 }
 
+priv fn pick_file_path(kind: str) -> Option<str> needs { GuiPreview } {
+    let out = Vec.filled<u8>(2048, 0u8)
+    let n = GuiPreview.pick_file(kind, mut out)
+    if n <= 0 || n.to_u64() >= out.len() { return .None }
+    let s = std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
 priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-    needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc } {
+    needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc, GuiPreview } {
     if msg is .CheckFile {
         reload(mut state)
         cmds.after(std.time.millis(250), .CheckFile)
@@ -213,6 +223,33 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
         if !CamIpc.spawn(exe, state.path, "preview") {
             state.error = true
             state.status = "Could not open camera preview"
+        }
+        return cmds
+    }
+    if msg is .CamPreviewRes { index } {
+        let _ = GuiPreview.set_res(index.to_i32())
+        return cmds
+    }
+    if msg is .CamPickOverlay {
+        if pick_file_path("overlay") is .Some(chosen) {
+            update(mut state, .CamAddOverlayFile { path: chosen })
+            if state.cam_ipc_saved { cam_ipc_reload() }
+        }
+        return cmds
+    }
+    if msg is .CamPickBgImage {
+        if pick_file_path("background") is .Some(chosen) {
+            update(mut state, .CamBgPathDraft { value: chosen })
+            update(mut state, .CamBgPathApply)
+            if state.cam_ipc_saved { cam_ipc_reload() }
+        }
+        return cmds
+    }
+    if msg is .CamPickLut {
+        if pick_file_path("lut") is .Some(chosen) {
+            update(mut state, .CamLutPathDraft { value: chosen })
+            update(mut state, .CamLutApply)
+            if state.cam_ipc_saved { cam_ipc_reload() }
         }
         return cmds
     }
@@ -254,18 +291,84 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, DeviceAssets, ScrollPreferences } {
+    provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, GuiPreview, DeviceAssets, ScrollPreferences } {
         let s = start(config_path())
         s.native_natural = ScrollPreferences.natural()
-        let open_camera = !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera"
+        let arg1 = std.os.args().get_cloned(1) ?? ""
+        let open_camera = !s.locked && (arg1 == "camera" || arg1 == "camera:scene" || arg1 == "camera:camera" || arg1 == "camera:sources")
         let sh = ui.Window.open(1280.0, 860.0, "Knurl", .Dark, ui.SurfaceMode.Standard { min_w_pt: 1060.0, min_h_pt: 600.0 })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         for id in 0..ART_COUNT { s.art.push(upload_asset(mut sh, id.to_u32())) }
         let scene = ui.Scene.new<Msg>(1280.0, 860.0)
-        if open_camera { ui.dispatch_with(mut scene, mut s, Msg.ShowCameras, draw, handle_message) }
+        if open_camera {
+            ui.dispatch_with(mut scene, mut s, Msg.ShowCameras, draw, handle_message)
+            if arg1 == "camera:camera" { ui.dispatch_with(mut scene, mut s, Msg.CamTab { tab: 1u8 }, draw, handle_message) }
+            else if arg1 == "camera:sources" { ui.dispatch_with(mut scene, mut s, Msg.CamTab { tab: 2u8 }, draw, handle_message) }
+        }
         ui.dispatch_with(mut scene, mut s, Msg.CheckFile, draw, handle_message)
-        sh.run_with(mut scene, mut s, 16u64, draw, handle_message)
+
+        let slot = ui.ExternalSlot { raw: 1u32 }
+        let preview_buf = Vec.filled<u8>(640u64 * 360u64 * 4u64, 0u8)
+        let preview_seq: [u64; 1] = [0u64]
+        let preview_meta: [u32; 6] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let preview_running = false
+        let ev_empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        let events = Vec.filled<ui.engine.HostEvent>(32u64, ev_empty)
+        defer {
+            if preview_running { GuiPreview.stop() }
+        }
+        scene.invalidate()
+
+        loop {
+            let want_preview = std.os.macos() && !s.locked && s.cameras && s.cfg.camera.enabled && s.cam_preview_on
+            if want_preview && !preview_running {
+                let _ = GuiPreview.start()
+                preview_running = true
+                scene.invalidate()
+            } else if !want_preview && preview_running {
+                GuiPreview.stop()
+                sh.clear_external(slot)
+                preview_running = false
+                s.cam_preview_live = false
+                s.cam_preview_status = 0u32
+                s.cam_preview_black = false
+                scene.invalidate()
+            }
+            if preview_running {
+                let got = GuiPreview.poll(mut preview_buf, mut preview_seq, mut preview_meta)
+                let new_status = preview_meta[0]
+                let new_w = preview_meta[1]
+                let new_h = preview_meta[2]
+                let new_shared = preview_meta[3] != 0u32
+                let new_mask = preview_meta[4]
+                let new_black = preview_meta[5] != 0u32
+                if new_status != s.cam_preview_status || new_w != s.cam_preview_w || new_h != s.cam_preview_h ||
+                    new_shared != s.cam_preview_shared || new_mask != s.cam_preview_mask || new_black != s.cam_preview_black {
+                    s.cam_preview_status = new_status
+                    s.cam_preview_w = new_w
+                    s.cam_preview_h = new_h
+                    s.cam_preview_shared = new_shared
+                    s.cam_preview_mask = new_mask
+                    s.cam_preview_black = new_black
+                    scene.invalidate()
+                }
+                if got == 1 {
+                    if sh.upload_external(slot, preview_buf.view_of(), 640u64, 360u64, ui.PixelOrder.Bgra8) {
+                        s.cam_preview_live = true
+                        scene.invalidate()
+                    }
+                }
+            }
+            let kind = scene.step_host_with(s, mut sh, draw)
+            let active = scene.wants_frame() || preview_running
+            if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
+                let _ = sh.present(mut scene, kind, active)
+            }
+            if !sh.poll_inputs_with(16u64, mut events, mut scene, mut s, ui.OutlineText {}, draw, handle_message) {
+                break
+            }
+        }
         0u8
     }
 }

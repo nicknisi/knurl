@@ -29,6 +29,7 @@ priv struct Editor {
     art: Vec<ui.ImageId> = []
     cam_tab: u8 = 0u8
     cam_profile_id: str = ""
+    cam_adding_scene: bool = false
     cam_new_scene: str = ""
     cam_new_ov_name: str = ""
     cam_new_ov_path: str = ""
@@ -41,6 +42,14 @@ priv struct Editor {
     cam_uvc: Map<str, UvcRangeReading> = Map.new()
     cam_rev: u64 = 0
     cam_ipc_saved: bool = false
+    cam_preview_on: bool = true
+    cam_preview_live: bool = false
+    cam_preview_status: u32 = 0u32
+    cam_preview_w: u32 = 0u32
+    cam_preview_h: u32 = 0u32
+    cam_preview_shared: bool = false
+    cam_preview_mask: u32 = 0u32
+    cam_preview_black: bool = false
 }
 
 priv enum Msg {
@@ -55,9 +64,13 @@ priv enum Msg {
     DropCamera { index: u64 }
     CamTab { tab: u8 }
     CamPreviewOpen
+    CamPreviewToggle
+    CamPreviewRes { index: u64 }
     CamRefreshControls
     CamSelectProfile { id: str }
     CamSelectScene { name: str }
+    CamStartNewScene
+    CamCancelNewScene
     CamNewSceneInput { value: str }
     CamAddScene
     CamDropScene { name: str }
@@ -68,6 +81,7 @@ priv enum Msg {
     CamColor { field: str, value: Option<f64> }
     CamUvcBool { field: str, value: Option<bool> }
     CamUvcInt { field: str, value: Option<i64> }
+    CamPickLut
     CamLutPathDraft { value: str }
     CamLutApply
     CamLutClear
@@ -76,15 +90,19 @@ priv enum Msg {
     CamBgStrength { value: f64 }
     CamBgColorDraft { value: str }
     CamBgColorApply { color: str }
+    CamPickBgImage
     CamBgPathDraft { value: str }
     CamBgPathApply
+    CamPickOverlay
     CamNewOvName { value: str }
     CamNewOvPath { value: str }
     CamAddOverlay
+    CamAddOverlayFile { path: str }
     CamDropOverlay { name: str }
     CamToggleOverlay { name: str }
     CamMoveOverlay { name: str, up: bool }
     CamClearOverlays
+    CamOverlayPlace { name: str, preset: str }
     CamOverlayNum { name: str, field: str, value: Option<f64> }
     CamDrag { key: str, value: f64 }
     CamDragCancel
@@ -381,6 +399,39 @@ priv fn update_active_overlays(mut cfg: CameraConfig, list: Vec<str>) {
     cfg.active_overlays = list.clone()
 }
 
+priv fn overlay_label_from_path(path: str, existing: Map<str, OverlayConfig>) -> str {
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1]
+    let dot_parts = file.split(".")
+    let stem = if dot_parts.len() > 1 {
+        std.text.join(dot_parts.slice(0, dot_parts.len() - 1), "-")
+    } else {
+        file.clone()
+    }
+    let clean = ""
+    let prev_dash = true
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            let low = if b >= 65 && b <= 90 { b + 32 } else { b }
+            let one: [u8; 1] = [low]
+            clean.push(std.text.from_utf8_slice(one) ?? "")
+            prev_dash = false
+        } else if !prev_dash && clean.len() < 48 {
+            clean.push("-")
+            prev_dash = true
+        }
+    }
+    while clean.ends_with("-") { clean = clean[0..clean.len() - 1].clone() }
+    if clean.is_empty() || clean == "clear" { clean = "overlay" }
+    if !existing.contains(clean) { return clean }
+    for n in 2..100 {
+        let cand = "$clean-$n"
+        if !existing.contains(cand) { return cand }
+    }
+    "overlay-new"
+}
+
 priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     if s.locked { return }
     s.cam_ipc_saved = false
@@ -397,7 +448,10 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
         .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; return }
         .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); return }
         .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; sync_camera_drafts(mut s); return }
-        .CamPreviewOpen | .CamRefreshControls => return
+        .CamPreviewToggle => { s.cam_preview_on = !s.cam_preview_on; return }
+        .CamPreviewOpen | .CamPreviewRes { .. } | .CamRefreshControls | .CamPickLut | .CamPickBgImage | .CamPickOverlay => return
+        .CamStartNewScene => { s.cam_adding_scene = true; s.cam_new_scene = ""; s.cam_rev += 1; return }
+        .CamCancelNewScene => { s.cam_adding_scene = false; s.cam_new_scene = ""; return }
         .CamSelectProfile { id } => {
             s.cam_profile_id = move id
             s.cam_drag_key = ""
@@ -467,6 +521,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             next.active_scene = name
             save_camera(mut s, next)
             if !s.error {
+                s.cam_adding_scene = false
                 s.cam_new_scene = ""
                 sync_camera_drafts(mut s)
             }
@@ -687,6 +742,35 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
                 s.cam_new_ov_path = ""
                 s.cam_rev += 1
             }
+            return
+        }
+        .CamAddOverlayFile { path } => {
+            let trimmed = path.trim()
+            if !cam_path_ok(trimmed) { return }
+            let next = s.cfg.camera.clone()
+            let name = overlay_label_from_path(trimmed, next.overlays)
+            next.overlays.insert(name.clone(), OverlayConfig { path: trimmed, opacity: .Some(1.0) })
+            let active = camera_active_overlays(next)
+            if !active.contains(name) { active.push(name) }
+            update_active_overlays(mut next, active)
+            save_camera(mut s, next)
+            if !s.error { s.cam_rev += 1 }
+            return
+        }
+        .CamOverlayPlace { name, preset } => {
+            let next = s.cfg.camera.clone()
+            let .Some(ov_view) = next.overlays.get_view(name) else { return }
+            let ov = ov_view.to_owned()
+            match preset {
+                "full" => { ov.scale = .None; ov.x = .None; ov.y = .None }
+                "tl" => { ov.scale = .Some(0.18); ov.x = .Some(0.04); ov.y = .Some(0.05) }
+                "tr" => { ov.scale = .Some(0.18); ov.x = .Some(0.78); ov.y = .Some(0.05) }
+                "bl" => { ov.scale = .Some(0.18); ov.x = .Some(0.04); ov.y = .Some(0.78) }
+                "br" => { ov.scale = .Some(0.18); ov.x = .Some(0.78); ov.y = .Some(0.78) }
+                _ => return
+            }
+            next.overlays.insert(move name, ov)
+            save_camera(mut s, next)
             return
         }
         .CamDropOverlay { name } => {
