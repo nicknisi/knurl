@@ -149,7 +149,7 @@ priv fn request_lights(mut s: Editor, command: str, mut cmds: ui.Cmds<Msg>)
     cmds.after(std.time.millis(75), .Poll)
 }
 
-priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
+priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob, std.sys.Process, std.sys.Fs } {
     let buf = Vec.filled<u8>(16384, 0)
     let n = LightJob.take(mut buf)
     if n == 0 { cmds.after(std.time.millis(75), .Poll); return }
@@ -165,6 +165,13 @@ priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
         s.inventory = result ?? []
         s.status = if s.error { "Camera helper unavailable. Install knurl-camera." }
             else if s.inventory.is_empty() { "No supported physical cameras found" } else { "Camera list updated" }
+        if !s.error && std.os.macos() && s.cameras && s.cam_tab == 1u8 && s.cam_uvc.is_empty() {
+            let pid = active_cam_profile_id(s)
+            if pid != "builtin" {
+                let cmd = if pid.is_empty() { "camera-controls" } else { "camera-controls:$pid" }
+                request_lights(mut s, cmd, mut cmds)
+            }
+        }
         return
     }
     if controls {

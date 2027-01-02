@@ -1,0 +1,19 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+bool kn_gui_preview_start(void) { return false; }
+void kn_gui_preview_stop(void) {}
+int32_t kn_gui_preview_poll(uint8_t *out_bgra, size_t cap,
+                            uint64_t *seq_io, size_t seq_len,
+                            uint32_t *meta_out, size_t meta_len) {
+    (void)out_bgra; (void)cap; (void)seq_io; (void)seq_len;
+    if (meta_out && meta_len >= 6) memset(meta_out, 0, sizeof(uint32_t) * 6);
+    return 0;
+}
+bool kn_gui_preview_set_res(int32_t idx) { (void)idx; return false; }
+int32_t kn_gui_pick_file(const uint8_t *kind, size_t kn, uint8_t *out, size_t cap) {
+    (void)kind; (void)kn; (void)out; (void)cap;
+    return -1;
+}

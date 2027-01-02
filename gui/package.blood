@@ -4,9 +4,14 @@ Package {
     toolchain: "0.0.28"
     entry: "knurlgui.main"
     ffi: Ffi {
-        symbols: ["kn_job", "kn_take", "kn_cam_ipc", "kn_spawn", "kn_asset_w", "kn_asset_h", "kn_asset_rgba", "kn_natural_scroll"]
+        symbols: ["kn_job", "kn_take", "kn_cam_ipc", "kn_spawn", "kn_gui_preview_*", "kn_gui_pick_file", "kn_asset_w", "kn_asset_h", "kn_asset_rgba", "kn_natural_scroll"]
         common: Link { c_sources: ["generated/job.c", "assets.c", "scroll.c"] }
-        macos: Link { frameworks: ["CoreFoundation"] }
+        macos: Link {
+            c_sources: ["preview_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["CoreFoundation", "Foundation", "AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreImage", "CoreMediaIO", "UniformTypeIdentifiers"]
+        }
+        linux: Link { c_sources: ["preview_stub.c"] }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
