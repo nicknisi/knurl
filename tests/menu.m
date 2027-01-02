@@ -3,7 +3,7 @@
 
 // Exercise the actual manager shutdown callback, but never launch a second app.
 @interface TestMenu : KnurlMenu
-@property int launches, alerts;
+@property int launches, alerts, settingsOpens;
 @end
 @implementation TestMenu
 - (NSTask *)task:(NSString *)name args:(NSArray *)args {
@@ -17,7 +17,8 @@
     assert(!self.session);
     self.launches++;
 }
-- (void)alert:(NSString *)title message:(NSString *)message { self.alerts++; }
+- (void)settings:(NSMenuItem *)item { (void)item; self.settingsOpens++; }
+- (void)alert:(NSString *)title message:(NSString *)message { (void)title; (void)message; self.alerts++; }
 @end
 
 int main(int argc, char **argv) {
@@ -77,6 +78,32 @@ int main(int argc, char **argv) {
         assert([menu.overlayMenu itemAtIndex:0].state == NSControlStateValueOn);
         assert([[menu.overlayMenu itemAtIndex:1].title isEqual:@"lower"]);
         assert([menu.overlayMenu itemAtIndex:1].state == NSControlStateValueOff);
-        puts("Menu version detection, editor protection, ordered restart and camera menus passed");
+        // Verify launch argument detection, reopen-to-Settings, and Settings-triggered update relaunch.
+        assert(kn_menu_should_open_settings(@[@"KnurlDesktop"]));
+        assert(!kn_menu_should_open_settings(@[@"KnurlDesktop", @"menu", @"/a.json"]));
+        assert(kn_menu_should_open_settings(@[@"KnurlDesktop", @"menu-settings", @"/a.json"]));
+        assert(kn_menu_should_open_settings(@[@"KnurlDesktop", @"-psn_0_123"]));
+        assert([kn_menu_config_arg(@[@"KnurlDesktop", @"menu", @"/a.json"], @"/def.json") isEqual:@"/a.json"]);
+        assert([kn_menu_config_arg(@[@"KnurlDesktop", @"menu-settings", @"/a.json"], @"/def.json") isEqual:@"/a.json"]);
+        assert([kn_menu_config_arg(@[@"KnurlDesktop"], @"/def.json") isEqual:@"/def.json"]);
+
+        menu.restarting = NO;
+        assert(![menu applicationShouldHandleReopen:NSApplication.sharedApplication hasVisibleWindows:NO]);
+        assert(menu.settingsOpens == 1);
+        menu.restarting = YES;
+        assert(![menu applicationShouldHandleReopen:NSApplication.sharedApplication hasVisibleWindows:NO]);
+        assert(menu.settingsOpens == 1);
+
+        menu.restarting = NO;
+        menu.reopenSettings = NO;
+        menu.launches = 0;
+        menu.runningBuild = @"1.1 (42)";
+        [menu handleUpdateRelaunch:nil];
+        assert(!menu.restarting && menu.launches == 0);
+        menu.runningBuild = @"1.0";
+        [menu handleUpdateRelaunch:nil];
+        assert(menu.restarting && menu.reopenSettings && menu.launches == 1);
+
+        puts("Menu version detection, editor protection, ordered restart, reopen and camera menus passed");
     }
 }

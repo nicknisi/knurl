@@ -6,6 +6,7 @@
 #import <SystemExtensions/SystemExtensions.h>
 #import "pipeline.h"
 #import "preview.h"
+#import "update.h"
 #import "uvc.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -732,8 +733,10 @@ void kn_cam_configure(const uint8_t *json, size_t n) {
 
 int32_t kn_cam_start(const uint8_t *mode, size_t n) {
     @autoreleasepool {
-        if (n == 4 && !memcmp(mode, "menu", 4)) return kn_menu();
+        if ((n == 4 && !memcmp(mode, "menu", 4)) || (n == 13 && !memcmp(mode, "menu-settings", 13))) return kn_menu();
         if (n == 7 && !memcmp(mode, "preview", 7)) return kn_cam_preview();
+        if (n == 12 && !memcmp(mode, "update-check", 12)) return kn_update_cli(false);
+        if (n == 14 && !memcmp(mode, "update-install", 14)) return kn_update_cli(true);
         if (n == 8 && !memcmp(mode, "controls", 8)) {
             NSString *cid = nil, *cname = nil;
             NSString *uvcJson = queryControlsJsonForTarget(watchedConfigPath, &cid, &cname);

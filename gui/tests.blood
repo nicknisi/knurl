@@ -1072,3 +1072,50 @@ test "framing controls render and save on Default and scenes, drag sends preview
         assert s.cfg.devices[1].profiles.len() == 2 && s.cfg.devices[1].profiles[1].name == "com.example.Draft"
     }
 }
+
+test "update reply state machine handles up-to-date, available, dirty guard and sidebar layout" {
+    provide { std.sys.MemFs } {
+        let path = "/upd.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}}}"#)?
+        let s = start(path)
+        s.app_version = "0.12.0"
+
+        // Up to date
+        assert !apply_update_reply(mut s, r#"{"status":"up_to_date","current":"0.12.0","latest":"0.12.0","message":"Knurl 0.12.0 is up to date."}"#, false)
+        assert s.upd_state == 2u8 && !s.upd_can_install
+
+        // Available and installable
+        assert !apply_update_reply(mut s, r#"{"status":"available","current":"0.12.0","latest":"0.13.0","url":"https://github.com/nicknisi/knurl/releases/tag/v0.13.0","can_install":true,"message":"Knurl 0.13.0 is available."}"#, false)
+        assert s.upd_state == 3u8 && s.upd_latest == "0.13.0" && s.upd_can_install
+
+        // Render sidebar with update footer across states and verify button geometry
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if std.os.macos() {
+            let upd_box = ui.key("knurl").child("sidebar").child("upd-box")
+            let install_btn = rect_of(w, upd_box.child("upd-install"))
+            let notes_btn = rect_of(w, upd_box.child("upd-notes"))
+            assert install_btn.w > 120.0 && install_btn.h >= 24.0
+            assert notes_btn.w > 120.0 && notes_btn.y >= install_btn.y + install_btn.h
+        }
+
+        // Installed while dirty refuses to auto-quit so edits aren't lost
+        s.dirty = true
+        assert !apply_update_reply(mut s, r#"{"status":"installed","current":"0.12.0","latest":"0.13.0","message":"Installed Knurl 0.13.0."}"#, true)
+        assert s.upd_state == 5u8 && s.dirty
+
+        // Installed while clean requests relaunch + quit
+        s.dirty = false
+        assert apply_update_reply(mut s, r#"{"status":"installed","current":"0.12.0","latest":"0.13.0","message":"Installed Knurl 0.13.0."}"#, true)
+        assert s.upd_state == 5u8
+
+        // Error and malformed reply
+        assert !apply_update_reply(mut s, r#"{"status":"error","message":"GitHub API rate limit reached."}"#, false)
+        assert s.upd_state == 6u8 && s.upd_note.contains("rate limit")
+        assert !apply_update_reply(mut s, "not-json", true)
+        assert s.upd_state == 6u8 && s.upd_note.contains("failed")
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}

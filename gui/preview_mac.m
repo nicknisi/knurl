@@ -423,3 +423,152 @@ bool kn_gui_preview_image_size(const uint8_t *path, size_t n, uint32_t *wh_out, 
         return true;
     }
 }
+
+static os_unfair_lock gUpdLock = OS_UNFAIR_LOCK_INIT;
+static bool gUpdRunning = false;
+static bool gUpdDone = false;
+static NSData *gUpdResult = nil;
+
+static NSString *guiAppBundlePath(void) {
+    NSString *bundle = NSBundle.mainBundle.bundlePath;
+    if ([bundle hasSuffix:@".app"]) return bundle.stringByResolvingSymlinksInPath;
+    NSString *exe = NSProcessInfo.processInfo.arguments.firstObject;
+    if (!exe.length) return nil;
+    NSString *resolved = exe.stringByResolvingSymlinksInPath;
+    NSString *macOS = resolved.stringByDeletingLastPathComponent;
+    NSString *contents = macOS.stringByDeletingLastPathComponent;
+    NSString *app = contents.stringByDeletingLastPathComponent;
+    if ([macOS.lastPathComponent isEqualToString:@"MacOS"] &&
+        [contents.lastPathComponent isEqualToString:@"Contents"] &&
+        [app hasSuffix:@".app"]) {
+        return app;
+    }
+    return nil;
+}
+
+int32_t kn_gui_update_version(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        if (!out || cap < 2) return 0;
+        NSString *app = guiAppBundlePath();
+        if (!app.length) return 0;
+        NSString *plist = [app stringByAppendingPathComponent:@"Contents/Info.plist"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:plist] error:NULL];
+        NSString *ver = info[@"CFBundleShortVersionString"];
+        if (![ver isKindOfClass:NSString.class] || !ver.length) return 0;
+        NSData *utf8 = [ver dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8 || utf8.length >= cap) return 0;
+        memcpy(out, utf8.bytes, utf8.length);
+        out[utf8.length] = 0;
+        return (int32_t)utf8.length;
+    }
+}
+
+bool kn_gui_update_start(bool install) {
+    @autoreleasepool {
+        NSString *app = guiAppBundlePath();
+        if (!app.length) return false;
+        NSString *helper = [app stringByAppendingPathComponent:@"Contents/MacOS/KnurlDesktop"];
+        if (![NSFileManager.defaultManager isExecutableFileAtPath:helper]) return false;
+
+        os_unfair_lock_lock(&gUpdLock);
+        if (gUpdRunning) {
+            os_unfair_lock_unlock(&gUpdLock);
+            return false;
+        }
+        gUpdRunning = true;
+        gUpdDone = false;
+        gUpdResult = nil;
+        os_unfair_lock_unlock(&gUpdLock);
+
+        NSString *mode = install ? @"update-install" : @"update-check";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:helper];
+            task.arguments = @[mode];
+            task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+            NSPipe *outPipe = [NSPipe pipe];
+            task.standardOutput = outPipe;
+            task.standardError = NSFileHandle.fileHandleWithNullDevice;
+            NSData *data = nil;
+            NSError *err = nil;
+            if ([task launchAndReturnError:&err]) {
+                data = outPipe.fileHandleForReading.readDataToEndOfFile;
+                [task waitUntilExit];
+            }
+            os_unfair_lock_lock(&gUpdLock);
+            gUpdResult = data;
+            gUpdDone = true;
+            gUpdRunning = false;
+            os_unfair_lock_unlock(&gUpdLock);
+        });
+        return true;
+    }
+}
+
+int32_t kn_gui_update_poll(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        os_unfair_lock_lock(&gUpdLock);
+        if (gUpdRunning) {
+            os_unfair_lock_unlock(&gUpdLock);
+            return 0;
+        }
+        if (!gUpdDone) {
+            os_unfair_lock_unlock(&gUpdLock);
+            return -1;
+        }
+        NSData *data = gUpdResult;
+        gUpdResult = nil;
+        gUpdDone = false;
+        os_unfair_lock_unlock(&gUpdLock);
+        if (!data.length || !out || data.length > cap) return -1;
+        memcpy(out, data.bytes, data.length);
+        return (int32_t)data.length;
+    }
+}
+
+bool kn_gui_update_open_url(const uint8_t *url, size_t n) {
+    @autoreleasepool {
+        if (!url || !n || n > 1024) return false;
+        NSString *s = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
+        if (![s hasPrefix:@"https://github.com/nicknisi/knurl/"]) return false;
+        NSURL *u = [NSURL URLWithString:s];
+        return u && [NSWorkspace.sharedWorkspace openURL:u];
+    }
+}
+
+bool kn_gui_update_relaunch(const uint8_t *config, size_t n) {
+    @autoreleasepool {
+        NSString *app = guiAppBundlePath();
+        if (!app.length) return false;
+        NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+        NSString *desktopPath = [[app stringByAppendingPathComponent:@"Contents/MacOS/KnurlDesktop"] stringByResolvingSymlinksInPath];
+        BOOL desktopRunning = NO;
+        if (bundleID.length) {
+            for (NSRunningApplication *running in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleID]) {
+                if ([running.executableURL.path.stringByResolvingSymlinksInPath isEqualToString:desktopPath]) {
+                    desktopRunning = YES;
+                    break;
+                }
+            }
+        }
+        if (desktopRunning) {
+            [NSDistributedNotificationCenter.defaultCenter
+                postNotificationName:@"com.github.nicknisi.knurl.relaunch"
+                              object:app
+                            userInfo:nil
+                  deliverImmediately:YES];
+            return true;
+        }
+        // Standalone knurl-gui without the menu bar app running: launch the new editor directly.
+        NSString *guiPath = [app stringByAppendingPathComponent:@"Contents/MacOS/knurl-gui"];
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:guiPath];
+        if (config && n) {
+            NSString *cfg = [[NSString alloc] initWithBytes:config length:n encoding:NSUTF8StringEncoding];
+            if (cfg.length) task.arguments = @[cfg];
+        }
+        task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        NSError *err = nil;
+        return [task launchAndReturnError:&err];
+    }
+}

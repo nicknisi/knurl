@@ -283,8 +283,12 @@ priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.
         let res = Video.start("preview")
         return if res == 0 { 0 } else { 1 }
     }
+    if mode == "update-check" || mode == "update-install" {
+        let res = Video.start(mode)
+        return if res == 0 { 0 } else { 1 }
+    }
     let managed = mode == "managed" || mode == "desktop-camera"
-    if !managed && mode != "run" && mode != "install" && mode != "uninstall" && mode != "menu" { return 1 }
+    if !managed && mode != "run" && mode != "install" && mode != "uninstall" && mode != "menu" && mode != "menu-settings" { return 1 }
     let result = Video.start(mode)
     if result <= 0 { return if result == 0 { 0 } else { 1 } }
     defer Video.close()
