@@ -10,7 +10,7 @@ import {
 } from '../data/release';
 
 const assets = fallbackAssets();
-const siteUrl = Astro.site?.toString().replace(/\/$/, '') ?? 'https://knurl.app';
+const siteUrl = Astro.site?.toString().replace(/\/$/, '') ?? 'https://knurl.nisi.dev';
 const installUrl = `${siteUrl}/install.sh`;
 const installCmd = `curl -fsSL ${installUrl} | sh`;
 ---
@@ -722,7 +722,7 @@ $ knurl run`}</code></pre>
       const origin =
         window.location.protocol === 'http:' || window.location.protocol === 'https:'
           ? window.location.origin
-          : 'https://knurl.app';
+          : 'https://knurl.nisi.dev';
       const liveInstallCmd = `curl -fsSL ${origin}/install.sh | sh`;
 
       document.querySelectorAll('[data-install-cmd]').forEach((el) => {

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Knurl installer for macOS (Apple Silicon) and Linux (x86_64, arm64).
 # Usage:
-#   curl -fsSL https://knurl.app/install.sh | sh
-#   curl -fsSL https://knurl.app/install.sh | sh -s -- --version v0.12.0
-#   curl -fsSL https://knurl.app/install.sh | sh -s -- --cli-only
+#   curl -fsSL https://knurl.nisi.dev/install.sh | sh
+#   curl -fsSL https://knurl.nisi.dev/install.sh | sh -s -- --version v0.12.0
+#   curl -fsSL https://knurl.nisi.dev/install.sh | sh -s -- --cli-only
 #
 # Never modifies ~/.config/knurl/config.json, grants device permissions,
 # starts background services, or enables login startup.

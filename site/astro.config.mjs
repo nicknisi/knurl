@@ -3,11 +3,8 @@ import starlight from '@astrojs/starlight';
 
 function resolveSiteUrl() {
   if (process.env.SITE_URL) return process.env.SITE_URL;
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
   if (process.env.CF_PAGES_URL) return process.env.CF_PAGES_URL;
-  return 'https://knurl.app';
+  return 'https://knurl.nisi.dev';
 }
 
 export default defineConfig({

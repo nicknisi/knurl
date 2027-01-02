@@ -71,7 +71,9 @@ Pull request builds never receive signing secrets.
 
 ## Website deployment
 
-The website and documentation live in `site/` (Astro + Starlight) and build to static files in `site/dist/`:
+The website and documentation live in `site/` (Astro + Starlight) and deploy automatically to **Cloudflare Pages** at `https://knurl.nisi.dev` on pushes to `main` via `.github/workflows/ci.yml`.
+
+Build locally with:
 
 ```sh
 cd site
@@ -79,4 +81,16 @@ npm ci
 npm run build
 ```
 
-Deploy `site/` directly on **Cloudflare Pages** or **Vercel** with root directory `site`, build command `npm run build`, and output directory `dist`. Both `site/public/_headers` (Cloudflare Pages) and `site/vercel.json` (Vercel) serve `/install.sh` as `text/plain; charset=utf-8`. Set `SITE_URL` if deploying to a custom domain.
+`site/public/_headers` configures Cloudflare Pages to serve `/install.sh` as `text/plain; charset=utf-8`.
+
+### One-time Cloudflare Pages setup
+
+1. In Cloudflare Dashboard, create a **Pages** project (Direct Upload) named `knurl` (or another name and set the GitHub Actions variable `CLOUDFLARE_PAGES_PROJECT`).
+2. Under that Pages project's **Custom domains**, add `knurl.nisi.dev`.
+3. In your DNS provider for `nisi.dev` (currently Namecheap), add a `CNAME` record for host `knurl` pointing to `<project>.pages.dev` (for example, `knurl.pages.dev`).
+4. In GitHub repository **Settings > Secrets and variables > Actions**, add:
+   - Secret `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Cloudflare Pages: Edit** permission)
+   - Secret or variable `CLOUDFLARE_ACCOUNT_ID` (your Cloudflare Account ID)
+   - Optional variable `CLOUDFLARE_PAGES_PROJECT` (defaults to `knurl`)
+
+Pull request jobs build and validate `site/` without accessing Cloudflare credentials. Once the secrets are set, every push to `main` (or manual workflow run) deploys `site/dist/` automatically.

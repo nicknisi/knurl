@@ -12,7 +12,7 @@ Installing Knurl never creates or overwrites `~/.config/knurl/config.json`, gran
 The hosted installer detects your platform, resolves the latest GitHub Release, verifies the download against `SHA256SUMS`, and installs the binaries cleanly:
 
 ```sh
-curl -fsSL https://knurl.app/install.sh | sh
+curl -fsSL https://knurl.nisi.dev/install.sh | sh
 ```
 
 You can inspect the script directly at [`/install.sh`](/install.sh) before running it.
@@ -28,13 +28,13 @@ Pass flags with `sh -s --`:
 
 ```sh
 # Pin a specific release
-curl -fsSL https://knurl.app/install.sh | sh -s -- --version v0.12.0
+curl -fsSL https://knurl.nisi.dev/install.sh | sh -s -- --version v0.12.0
 
 # macOS: install standalone CLI and editor without Knurl.app
-curl -fsSL https://knurl.app/install.sh | sh -s -- --cli-only
+curl -fsSL https://knurl.nisi.dev/install.sh | sh -s -- --cli-only
 
 # Custom install prefix or macOS Applications folder
-curl -fsSL https://knurl.app/install.sh | sh -s -- --prefix /usr/local --app-dir /Applications
+curl -fsSL https://knurl.nisi.dev/install.sh | sh -s -- --prefix /usr/local --app-dir /Applications
 ```
 
 Environment equivalents: `KNURL_VERSION`, `KNURL_PREFIX`, and `KNURL_APP_DIR`.
