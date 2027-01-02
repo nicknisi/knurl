@@ -1,5 +1,94 @@
 namespace knurlgui
 
+test "camera frame rate saves the preference, not the current fallback" {
+    provide { std.sys.MemFs } {
+        let path = "/rate.json"
+        std.sys.write_text(path, r#"{"camera":{"enabled":true,"fallback_builtin":true}}"#)?
+        let s = start(path)
+        assert (s.cfg.camera.fps ?? 30) == 30
+        update(mut s, .CamFrameRate { fps: 60 })
+        assert start(path).cfg.camera.fps == .Some(60)
+        s.cam_preview_status = 2u32
+        s.cam_preview_w = 3840u32
+        s.cam_preview_h = 2160u32
+        assert s.cam_preview_fps == 30u32
+        let status = preview_status_text(s).0
+        assert status.contains(if std.os.macos() { "30 fps" } else { "macOS-only" })
+        s.cam_preview_shared = true
+        update(mut s, .CamFrameRate { fps: 30 })
+        assert start(path).cfg.camera.fps == .Some(60)
+        s.cam_preview_shared = false
+        update(mut s, .CamFrameRate { fps: 30 })
+        assert start(path).cfg.camera.fps.is_none()
+        assert camera_problem(CameraConfig { fps: .Some(45) }) != ""
+    }
+}
+
+test "camera scan repairs stale ports and duplicate sources before Add" {
+    provide { std.sys.MemFs } {
+        let path = "/sources.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}},"camera":{"enabled":true,"sources":[{"id":"mac:307832303134303030303135626330303030","name":"Display"},{"id":"mac:307832313134303030303135626330303030","name":"Display"},{"id":"usb:2e1a:4c03","name":"Link"},{"id":"mac:307832303131303030303265316134633033","name":"Link"},{"id":"mac:offline","name":"Display"}],"cameras":{"mac:307832303131303030303265316134633033":{"mirror":true}},"scenes":{"desk":{"camera":"mac:307832303134303030303135626330303030"}}}}"#)?
+        let live = r#"[{"id":"usb:05ac:1114:bb","name":"Display","legacy_id":"mac:307832313134303030303135626330303030"},{"id":"usb:05ac:1114:aa","name":"Display","legacy_id":"mac:307832303134303030303135626330303030"},{"id":"usb:2e1a:4c03","name":"Link","legacy_id":"mac:307832313131303030303265316134633033"}]"#
+        let s = start(path)
+        apply_camera_inventory(mut s, live)
+        let disk = start(path).cfg
+        assert disk.camera.sources.len() == 4
+        assert disk.camera.sources[0].id == "usb:05ac:1114:aa"
+        assert disk.camera.sources[1].id == "usb:05ac:1114:bb"
+        assert disk.camera.sources[2].id == "usb:2e1a:4c03"
+        assert disk.camera.sources[3].id == "mac:offline"
+        assert disk.camera.scenes.get_view("desk") is .Some(sc) && sc.camera == .Some("usb:05ac:1114:aa")
+        assert get_cam_settings(disk.camera, "usb:2e1a:4c03").mirror == .Some(true)
+        assert disk.devices[0].profiles[0].rows[0].action == "fn"
+        assert !s.error && s.scanned && s.inventory.len() == 3
+        let saved = s.original.clone()
+        apply_camera_inventory(mut s, live)
+        assert s.original == saved
+    }
+}
+
+test "camera drag previews without saving and moves across multiple rows on release" {
+    provide { std.sys.MemFs } {
+        let path = "/order.json"
+        std.sys.write_text(path, r#"{"camera":{"enabled":true,"fps":60,"sources":[{"id":"usb:a","name":"Desk"},{"id":"usb:b","name":"Display"},{"id":"usb:c","name":"Display"}],"scenes":{"talk":{"camera":"usb:c"}}}}"#)?
+        let s = start(path)
+        let before = s.original.clone()
+        update(mut s, .ShowCameras)
+        update(mut s, .CamTab { tab: 2u8 })
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let order = ui.key("knurl").child("main").child("body").child("cam-inspector").child("src-order").child("card").child("order")
+        let top = rect_of(w, order.child("so-usb:a").child("drag").child("action"))
+        let last = rect_of(w, order.child("so-usb:c").child("drag").child("action"))
+        let x = top.x + 12.0
+        let y = top.y + top.h * 0.5
+        let end = last.y + last.h * 0.5
+        w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
+        assert w.is_dragging()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x, y: end }, draw, test_on_msg)
+        assert s.cam_reorder == .Some((0, 2)) && !s.cam_ipc_saved
+        assert start(path).original == before
+        w.input_with(mut s, .Cancel, draw, test_on_msg)
+        assert s.cam_reorder.is_none() && start(path).original == before
+        w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
+        w.input_with(mut s, .Up { x: top.x - 20.0, y: end }, draw, test_on_msg)
+        assert s.cam_reorder.is_none() && start(path).original == before
+        w.input_with(mut s, .Down { x, y }, draw, test_on_msg)
+        w.input_with(mut s, .Move { x, y: end }, draw, test_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Up { x, y: end }, draw, test_on_msg)
+        assert s.cam_reorder.is_none() && s.cam_ipc_saved
+        let saved = start(path).cfg.camera
+        assert saved.sources[0].id == "usb:b" && saved.sources[1].id == "usb:c" && saved.sources[2].id == "usb:a"
+        assert saved.fps == .Some(60) && saved.scenes.get_view("talk") is .Some(sc) && sc.camera == .Some("usb:c")
+        update(mut s, .MoveCamera { index: 2, target: 0 })
+        assert start(path).cfg.camera.sources[0].id == "usb:a"
+    }
+}
+
 test "camera priority persists without dropping offline devices or input bindings" {
     provide { std.sys.MemFs } {
         let path = "/desk.json"
@@ -8,7 +97,7 @@ test "camera priority persists without dropping offline devices or input binding
         update(mut s, .ShowCameras)
         update(mut s, .AddCamera { item: Camera { id: "mac:01", name: "Laptop" } })
         update(mut s, .AddCamera { item: Camera { id: "usb:02", name: "Desk" } })
-        update(mut s, .RaiseCamera { index: 1 })
+        update(mut s, .MoveCamera { index: 1, target: 0 })
         assert !s.cfg.camera.enabled
         update(mut s, .ToggleCamera)
         update(mut s, .Save)
@@ -587,8 +676,9 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         assert badge is .Some(b) && b.scale == .Some(0.18) && b.x == .Some(0.78) && b.y == .Some(0.05)
 
         // Upgrading a disconnected legacy port-based mac: entry replaces it in-place
-        update(mut s, .AddCamera { item: Camera { id: "mac:oldport", name: "Elgato Facecam 4K" } })
-        s.inventory = [Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" }]
+        update(mut s, .AddCamera { item: Camera { id: "mac:307832303131303030303066643930303938", name: "Elgato Facecam 4K" } })
+        apply_camera_inventory(mut s, r#"[{"id":"usb:0fd9:0098","name":"Elgato Facecam 4K","legacy_id":"mac:307832313131303030303066643930303938"}]"#)
+        assert has_camera(s.cfg.camera.sources, "usb:0fd9:0098")
         update(mut s, .AddCamera { item: Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" } })
         let disk_up = start(path).cfg
         let elgato_count = 0u64

@@ -382,7 +382,7 @@ static NSString *buildLabel(NSDictionary *info) {
             item.enabled = YES;
             if (!ok && task.terminationReason == NSTaskTerminationReasonUncaughtSignal) return;
             [self alert:ok ? @"Knurl Camera" : @"Camera setup failed"
-                message:ok ? [(text ?: @"") stringByAppendingString:@"Open Camera Sources and save to apply your selection."] : (text ?: @"")];
+                message:ok && item.tag != 1 ? [(text ?: @"") stringByAppendingString:@"Open Camera Sources to choose your cameras. Changes save automatically."] : (text ?: @"")];
         });
     });
 }

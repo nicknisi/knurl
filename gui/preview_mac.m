@@ -16,6 +16,18 @@
 static NSString *const kKnurlVirtualUID = @"E537B72D-8598-4CE1-B75F-413E825DE0D1";
 enum { KN_PREV_W = 640, KN_PREV_H = 360, KN_PREV_BYTES = KN_PREV_W * KN_PREV_H * 4 };
 
+bool kn_gui_preview_inventory_changed(void) {
+    static atomic_bool changed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSString *name in @[AVCaptureDeviceWasConnectedNotification, AVCaptureDeviceWasDisconnectedNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *note) { (void)note; atomic_store(&changed, true); }];
+        }
+    });
+    return atomic_exchange(&changed, false);
+}
+
 // Render src CVPixelBuffer into a top-left origin 640x360 BGRA8 bitmap (for GPU upload_external).
 static bool kn_render_preview_bitmap(CIContext *ctx, CGColorSpaceRef srgb, CVPixelBufferRef src,
                                      uint8_t *dst, size_t dstLen, bool *isBlackOut) {
@@ -267,17 +279,18 @@ void kn_gui_preview_stop(void) {
     }
 }
 
-// meta_out[6]: [0]=status, [1]=streamW, [2]=streamH, [3]=shared(>1 readers), [4]=resMask, [5]=isBlack
+// meta_out: status, streamW, streamH, shared, resMask, isBlack, actual fps.
 int32_t kn_gui_preview_poll(uint8_t *out_bgra, size_t cap,
                             uint64_t *seq_io, size_t seq_len,
                             uint32_t *meta_out, size_t meta_len) {
     @autoreleasepool {
         if (!gPreview) {
-            if (meta_out && meta_len >= 6) memset(meta_out, 0, sizeof(uint32_t) * 6);
+            if (meta_out && meta_len >= 7) memset(meta_out, 0, sizeof(uint32_t) * 7);
             return 0;
         }
         if (gPreview->_cmioDev == kCMIOObjectUnknown) gPreview->_cmioDev = findKnurlCmioDevice();
         uint32_t shared = knurlReaderCount(gPreview->_cmioDev) > 1 ? 1u : 0u;
+        if (meta_out && meta_len >= 7) meta_out[6] = cmioGetString(gPreview->_cmioDev, 'knfp').intValue;
         int32_t copied = 0;
         os_unfair_lock_lock(&gPreview->_lock);
         if (meta_out && meta_len >= 6) {

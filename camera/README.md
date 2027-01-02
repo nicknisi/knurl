@@ -1,10 +1,10 @@
 # Knurl Camera
 
-Experimental 1280×720 video bridge. Select **Knurl Camera** in your call app, not a physical device. The normal Knurl manager handles the bridge, including after docking or undocking. Closing Settings doesn't stop it. Quitting the manager does.
+Select **Knurl Camera** in your call app, not a physical device. The normal Knurl manager handles the bridge, including after docking or undocking. Closing Settings doesn't stop it. Quitting the manager does.
 
 ## Choose your cameras
 
-Open **Camera Sources** from the menu or **Camera** in `knurl-gui`. Refresh and add the desk camera first. Only add the laptop camera if you want automatic fallback to it during a call. Choose **On** and **Save**. Existing lists stay disabled until you opt in. The CLI equivalent is:
+Open **Camera Sources** from the menu or **Camera** in `knurl-gui`. Add your preferred camera first, followed by any backups. Enable built-in fallback if you want to use the laptop camera when none of those are available. Choose **On**. Camera changes save automatically. The CLI equivalent is:
 
 ```sh
 knurl camera list
@@ -25,10 +25,12 @@ The signed **Knurl.app** contains the menu, CLI, editor and Core Media I/O Camer
 
 1. Open `/Applications/Knurl.app`.
 2. Choose **Set Up Camera Extension** in the menu (or `knurl camera install`). Allow the extension in **System Settings > General > Login Items & Extensions > Camera Extensions**. Admin approval is required.
-3. Choose cameras, enable and save. Select **Knurl Camera** in your meeting app. Allow camera access if prompted. If the app cached its device list, reopen it after extension activation.
-4. To remove the extension, disable the camera, save, then choose **Remove Camera Extension** (or `knurl camera uninstall`) before removing the app.
+3. Choose cameras and turn the camera on. Select **Knurl Camera** in your meeting app. Allow camera access if prompted. If the app cached its device list, reopen it after extension activation.
+4. To remove the extension, turn the camera off, then choose **Remove Camera Extension** (or `knurl camera uninstall`) before removing the app.
 
-The extension advertises a fixed device and stream identity. It requests frames from the host only while clients use its output. The host reads the current user's config and owns AVFoundation capture. Virtual cameras are excluded. Knurl uses a USB serial when it can uniquely associate it with a camera, otherwise AVFoundation's device ID. If multiple indistinguishable cameras are attached or an identifier changes without a stable serial, reselect the source rather than trusting another device by name.
+Under the preview, choose **720p**, **1080p** or **4K**. The default is **30 fps**. Choose **60 fps** (`camera.fps: 60`) for supported 720p and 1080p cameras. At 4K or with a slower source, Knurl uses 30 fps and remembers your preference. The live status shows the current output mode. Meeting apps may select a different resolution or limit the frame rate they send.
+
+The extension requests frames only while clients use its output. The host reads the current user's config and captures physical cameras with AVFoundation. Knurl matches USB cameras by serial when possible and can recognize a single serial-less USB model across ports. Settings repairs matching older IDs automatically. It never merges cameras by display name alone.
 
 ### Building the signed host
 
@@ -73,5 +75,14 @@ The current backend supports USB cameras with a serial number, index-zero V4L2 c
 For diagnostics only, `knurl camera run` explicitly starts a foreground bridge with the saved sources even if automatic startup is off. Stop the existing manager before using this command. Ctrl+C stops the diagnostic bridge.
 
 ## Validation
+
+To check the installed macOS bridge, enable a supported camera, select **60 fps**, then close Settings and other camera clients. Point the camera at a lit, moving scene. This test opens Knurl Camera, sets its output width and checks timestamps, non-black pixels and changes between frames. It doesn't record video.
+
+```sh
+clang -fobjc-arc tests/cadence.m -framework AVFoundation -framework Foundation -framework CoreMedia -framework CoreVideo -o /tmp/knurl-cadence
+/tmp/knurl-cadence 1920 60
+/tmp/knurl-cadence 1280 60
+/tmp/knurl-cadence 3840 30
+```
 
 `make test` exercises source choice, disconnect, fallback, return under a changed name, unknown devices, saving, idle shutdown and synthetic frames. It doesn't install a system extension, load a module or turn on a camera. For hardware acceptance, verify in a live preview that the virtual device stays selected through unplug/replug and sleep/wake, that no unapproved camera is selected, and that closing the last preview stops capture.

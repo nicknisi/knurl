@@ -116,10 +116,12 @@ int32_t kn_cam_inventory(uint8_t *data, size_t capacity) {
             AVCaptureDevice *dev = devices[key];
             NSString *name = [[dev.localizedName componentsSeparatedByCharactersInSet:
                                 NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
-            BOOL isBuiltin = [dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera];
-            int n = isBuiltin
-                ? snprintf((char *)data + used, capacity - used, "%s\t%s\tbuiltin\n", key.UTF8String, name.UTF8String)
-                : snprintf((char *)data + used, capacity - used, "%s\t%s\n", key.UTF8String, name.UTF8String);
+            NSString *alias = @"";
+            // Studio Displays report BuiltInWideAngleCamera but use USB transport.
+            if (dev.transportType != 'usb ' && [dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera]) alias = @"builtin";
+            else if ([key hasPrefix:@"usb:"]) alias = [@"mac:" stringByAppendingString:hex(dev.uniqueID)];
+            int n = snprintf((char *)data + used, capacity - used, "%s\t%s\t%s\n",
+                             key.UTF8String, name.UTF8String, alias.UTF8String);
             if (n < 0 || (size_t)n >= capacity - used) return -1;
             used += (size_t)n;
         }
@@ -198,8 +200,19 @@ static int requestedFormatIndex(void) {
     return (idx >= 0 && idx < 3) ? idx : 1;
 }
 
-static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targetH) {
+static CMTime supportedDuration(AVCaptureDeviceFormat *fmt, int fps) {
+    for (AVFrameRateRange *r in fmt.videoSupportedFrameRateRanges) {
+        // A fixed-rate UVC mode may report 60.00 fps but reject exactly 1/60.
+        if (r.minFrameRate <= fps * 1.0011 && r.maxFrameRate >= fps * 0.9989) {
+            return CMTimeMaximum(r.minFrameDuration, CMTimeMinimum(r.maxFrameDuration, CMTimeMake(1, fps)));
+        }
+    }
+    return kCMTimeInvalid;
+}
+
+static int selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targetH, int requestedFPS) {
     AVCaptureDeviceFormat *bestMeet = nil;
+    int fps = 30;
     int64_t bestMeetArea = INT64_MAX;
     double bestMeetRatioDiff = 1e9;
     AVCaptureDeviceFormat *bestMax = nil;
@@ -209,15 +222,15 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
     for (AVCaptureDeviceFormat *fmt in physical.formats) {
         CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription);
         if (d.width <= 0 || d.height <= 0) continue;
-        BOOL supports30 = NO;
-        for (AVFrameRateRange *r in fmt.videoSupportedFrameRateRanges) {
-            if (r.minFrameRate <= 30.05 && r.maxFrameRate >= 29.95) { supports30 = YES; break; }
-        }
-        if (!supports30) continue;
+        bool fast = requestedFPS == 60 && targetW <= 1920 && targetH <= 1080 &&
+                    d.width >= targetW && d.height >= targetH && CMTIME_IS_VALID(supportedDuration(fmt, 60));
+        if (!fast && !CMTIME_IS_VALID(supportedDuration(fmt, 30))) continue;
         int64_t area = (int64_t)d.width * (int64_t)d.height;
         double ratioDiff = fabs(((double)d.width / (double)d.height) - targetRatio);
         if (d.width >= targetW && d.height >= targetH) {
-            if (area < bestMeetArea || (area == bestMeetArea && ratioDiff < bestMeetRatioDiff)) {
+            int rate = fast ? 60 : 30;
+            if (rate > fps || (rate == fps && (area < bestMeetArea || (area == bestMeetArea && ratioDiff < bestMeetRatioDiff)))) {
+                fps = rate;
                 bestMeet = fmt;
                 bestMeetArea = area;
                 bestMeetRatioDiff = ratioDiff;
@@ -230,20 +243,17 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
     }
 
     AVCaptureDeviceFormat *chosen = bestMeet ?: bestMax;
-    if (!chosen) return;
-    NSError *err = nil;
-    if ([physical lockForConfiguration:&err]) {
+    if (!chosen) return 30;
+    @try {
         physical.activeFormat = chosen;
-        CMTime frameDuration = CMTimeMake(1, 30);
-        for (AVFrameRateRange *r in chosen.videoSupportedFrameRateRanges) {
-            if (r.minFrameRate <= 30.05 && r.maxFrameRate >= 29.95) {
-                physical.activeVideoMinFrameDuration = frameDuration;
-                physical.activeVideoMaxFrameDuration = frameDuration;
-                break;
-            }
-        }
-        [physical unlockForConfiguration];
+        CMTime frameDuration = supportedDuration(chosen, fps);
+        physical.activeVideoMinFrameDuration = frameDuration;
+        physical.activeVideoMaxFrameDuration = frameDuration;
+    } @catch (NSException *exception) {
+        fprintf(stderr, "Knurl Camera: capture format rejected: %s\n", exception.reason.UTF8String);
+        return 0;
     }
+    return fps;
 }
 
 @interface Sender : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate> {
@@ -253,6 +263,8 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
 }
 @property(atomic) uint64_t lastFrame;
 @property(nonatomic) int formatIndex;
+@property(nonatomic) int requestedFPS;
+@property(nonatomic) int fps;
 @property(nonatomic, strong) AVCaptureSession *session;
 @property(nonatomic, strong) dispatch_queue_t delivery;
 - (instancetype)initWithFormatIndex:(int)fmtIndex pipeline:(KnPipeline *)pipe;
@@ -301,7 +313,6 @@ static void syncSinkFormat(int fmtIndex) {
                 (int)poolErr, (int)qErr, (void *)queue);
         return nil;
     }
-    self.lastFrame = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     return self;
 }
 - (void)dealloc {
@@ -322,7 +333,7 @@ static void syncSinkFormat(int fmtIndex) {
         if (ok) {
             CMVideoFormatDescriptionRef format = NULL;
             if (!CMVideoFormatDescriptionCreateForImageBuffer(NULL, pixel, &format)) {
-                CMSampleTimingInfo timing = {CMTimeMake(1, 30), CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
+                CMSampleTimingInfo timing = {CMTimeMake(1, self.fps), CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
                 CMSampleBufferRef frame = NULL;
                 if (!CMSampleBufferCreateReadyWithImageBuffer(NULL, pixel, format, &timing, &frame)) {
                     // CMIO consumes the reference on successful enqueue.
@@ -769,7 +780,7 @@ int32_t kn_cam_start(const uint8_t *mode, size_t n) {
 }
 
 void kn_cam_stop(void);
-bool kn_cam_open(const uint8_t *data, size_t n);
+bool kn_cam_open(const uint8_t *data, size_t n, int32_t requestedFPS);
 
 int32_t kn_cam_tick(void) {
     @autoreleasepool {
@@ -800,8 +811,9 @@ int32_t kn_cam_tick(void) {
                 NSString *reopenKey = activeCamID;
                 NSDictionary *base = savedPipelineDict;
                 os_unfair_lock_unlock(&stateLock);
+                int requestedFPS = sender.requestedFPS;
                 kn_cam_stop();
-                if (reopenKey.length && kn_cam_open((const uint8_t *)reopenKey.UTF8String, reopenKey.length)) {
+                if (reopenKey.length && kn_cam_open((const uint8_t *)reopenKey.UTF8String, reopenKey.length, requestedFPS)) {
                     if (base) applyPipelineDict(base);
                     return 3;
                 } else {
@@ -816,7 +828,7 @@ int32_t kn_cam_tick(void) {
     }
 }
 
-bool kn_cam_open(const uint8_t *data, size_t n) {
+bool kn_cam_open(const uint8_t *data, size_t n, int32_t requestedFPS) {
     @autoreleasepool {
         NSString *key = [[NSString alloc] initWithBytes:data length:n encoding:NSUTF8StringEncoding];
         AVCaptureDevice *physical = inventory()[key];
@@ -844,15 +856,35 @@ bool kn_cam_open(const uint8_t *data, size_t n) {
         Sender *next = [[Sender alloc] initWithFormatIndex:fmtIdx pipeline:sharedPipeline];
         if (!next || ![session canAddOutput:output]) { [session commitConfiguration]; return false; }
         next.delivery = dispatch_queue_create("knurl.video", DISPATCH_QUEUE_SERIAL);
-        [output setSampleBufferDelegate:next queue:next.delivery];
         [session addOutput:output];
-        selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h);
-        [session commitConfiguration];
+        next.requestedFPS = requestedFPS;
+        int rate = requestedFPS == 60 && property(device, 'knfp') ? 60 : 30;
+        NSError *err = nil;
+        if (![physical lockForConfiguration:&err]) {
+            [session commitConfiguration];
+            fprintf(stderr, "Knurl Camera: cannot configure capture: %s\n", err.localizedDescription.UTF8String);
+            return false;
+        }
+        // Keep the lock through startup or AVFoundation can reset 60 fps to 25.
+        @try {
+            next.fps = selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h, rate);
+            if (!next.fps && rate == 60) {
+                next.fps = selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h, 30);
+            }
+            [session commitConfiguration];
+            if (!next.fps) return false;
+            [session startRunning];
+        } @finally {
+            [physical unlockForConfiguration];
+        }
         OSStatus startErr = CMIODeviceStartStream(device, sink);
         if (startErr) {
+            [session stopRunning];
             fprintf(stderr, "Knurl Camera: start sink stream failed (%d)\n", (int)startErr);
             return false;
         }
+        next.lastFrame = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        [output setSampleBufferDelegate:next queue:next.delivery];
         next.session = session;
         sender = next;
         os_unfair_lock_lock(&stateLock);
@@ -872,7 +904,6 @@ bool kn_cam_open(const uint8_t *data, size_t n) {
                 }
             }
         });
-        [session startRunning];
         return true;
     }
 }

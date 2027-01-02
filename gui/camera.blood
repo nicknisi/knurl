@@ -8,6 +8,7 @@ priv extern service CamIpc {
 }
 
 priv extern service GuiPreview {
+    fn inventory_changed() -> bool = "kn_gui_preview_inventory_changed"
     fn start() -> bool = "kn_gui_preview_start"
     fn stop() = "kn_gui_preview_stop"
     fn poll(mut bgra: [u8], mut seq: [u64], mut meta: [u32]) -> i32 = "kn_gui_preview_poll"
@@ -182,8 +183,8 @@ priv fn preview_status_text(s: Editor) -> (str, u32) {
     if s.cam_preview_status == 3u32 { return ("Extension not set up", WARN) }
     if s.cam_preview_status == 4u32 { return ("Allow Camera in System Settings", WARN) }
     if s.cam_preview_status == 2u32 {
-        let dims = if s.cam_preview_w > 0u32 { "${s.cam_preview_w} x ${s.cam_preview_h} · 30 fps" } else { "30 fps" }
-        if s.cam_preview_black { return ("Black output ($dims) - check Sources or laptop lid", AMBER) }
+        let dims = "${s.cam_preview_w} x ${s.cam_preview_h} · ${s.cam_preview_fps} fps"
+        if s.cam_preview_black { return ("Waiting for video", AMBER) }
         if s.cam_preview_shared { return ("Live · $dims (shared)", TUSK) }
         return ("Live · $dims", TUSK)
     }
@@ -204,7 +205,7 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
     scene_tabs_bar(s, mut v)
 
     let inner_w = std.num.max(360.0, w - 48.0)
-    let max_h = std.num.max(180.0, h - 415.0)
+    let max_h = std.num.max(180.0, h - 455.0)
     let pw = std.num.min(inner_w - 24.0, max_h * 16.0 / 9.0)
     let ph = pw * 9.0 / 16.0
     let (st_text, st_color) = preview_status_text(s)
@@ -220,8 +221,11 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
                     if s.cam_preview_black {
                         v.col("black-wrap", ui.Box { w: fixed(pw), h: fixed(ph), align: .Center, justify: .Center }) { mut v =>
                             v.col("black-hint", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 14.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f16, 0.88)), radius: 10.0, border_w: 1.0, border: ink(LINE) }) }) { mut v =>
-                                v.label_styled("No active camera video", v.style(strong()))
-                                v.text_box("why", "Add a connected camera in Sources, or open your MacBook lid if using FaceTime HD.", fixed(310.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
+                                v.label_styled("Waiting for video", v.style(strong()))
+                                let hint = if !s.scanned { "Checking camera availability..." }
+                                    else if s.inventory.is_empty() { "No available camera. Connect one or open your laptop lid." }
+                                    else { "Knurl Camera is returning black frames. Check the camera status in the Knurl menu." }
+                                v.text_box("why", hint, fixed(310.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
                             }
                         }
                     }
@@ -258,6 +262,20 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
                     }
                     ghost(mut v, "pause", if s.cam_preview_on { "Pause" } else { "Resume" }, .CamPreviewToggle)
                     ghost(mut v, "popout", "Pop out", .CamPreviewOpen)
+                }
+            }
+            if std.os.macos() && on && !s.cam_preview_shared {
+                let prefer60 = s.cfg.camera.fps == .Some(60)
+                v.row("rate", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.label_styled("Frame rate", v.style(strong()))
+                    segments(mut v, "fps", fixed(142.0), ["30 fps", "60 fps"], .Some(if prefer60 { 1 } else { 0 })) { i =>
+                        Msg.CamFrameRate { fps: if i == 1 { 60 } else { 30 } }
+                    }
+                    let hint = if s.cam_preview_w == 3840u32 { "4K uses 30 fps." }
+                        else if prefer60 && s.cam_preview_live && !s.cam_preview_black && s.cam_preview_fps == 30u32 {
+                            "Using 30 fps on this source."
+                        } else { "60 fps when supported." }
+                    v.text("hint", hint, v.style(faint()))
                 }
             }
             if std.os.macos() && s.cam_preview_status == 2u32 && s.cam_preview_mask == 1u32 {
@@ -626,25 +644,74 @@ priv fn camera_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
+priv const SOURCE_DIVIDER: f32 = 2.0
+
+priv fn camera_drop_target(event: ui.DragEvent, index: u64, count: u64) -> Option<u64> {
+    let rect = event.rect
+    if event.x < rect.x || event.x > rect.x + rect.w { return .None }
+    let pitch = rect.h + SOURCE_DIVIDER
+    let y = event.y - rect.y + index.to_f32() * pitch
+    if y < 0.0 || y >= count.to_f32() * pitch { return .None }
+    .Some((y / pitch).to_u64())
+}
+
+priv fn move_camera(mut s: Editor, index: u64, target: u64) needs { std.sys.Fs } {
+    let count = s.cfg.camera.sources.len()
+    if index == target || index >= count || target >= count { return }
+    let next = s.cfg.camera.clone()
+    let at = index
+    while at != target {
+        let adjacent = if at < target { at + 1 } else { at - 1 }
+        next.sources.swap(at, adjacent)
+        at = adjacent
+    }
+    save_camera(mut s, next)
+}
+
 priv fn sources_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
     let chosen = s.cfg.camera.sources
+    if s.cam_reorder.is_some() { v.key(.Escape, ui.Mods {}, .CancelCameraMove) }
     insp_section(mut v, "src-order", "Backup priority order") { mut v =>
         if chosen.is_empty() {
             v.text("none", "No external cameras added yet.", v.style(muted()))
         }
-        for i in 0..chosen.len() {
-            let live = has_camera(s.inventory, chosen[i].id)
-            let note = if !s.scanned { "Not checked" } else if live { "Connected" } else { "Disconnected" }
-            if i > 0 { hairline(mut v, "so-l-$i") }
-            v.row("so-$i", ui.Box { h: fixed(46.0), gap: 8.0, align: .Center }) { mut v =>
-                v.label_styled("${i + 1}", v.style(faint()))
-                v.col("w", ui.Box { gap: 1.0 }) { mut v =>
-                    v.label_styled(chosen[i].name, v.style(strong()))
-                    v.label_styled(note, v.style(if live { type_style(11.5, TUSK, ui.FACE_REGULAR) } else { faint() }))
+        let count = chosen.len()
+        if count > 1 { v.text("hint", "Drag cameras to change priority.", v.style(faint())) }
+        v.col("order", ui.Box { gap: 0.0 }) { mut v =>
+            let (origin, target) = s.cam_reorder ?? (count, count)
+            let line = if target > origin { target + 1 } else { target }
+            for i in 0..(count + 1) {
+                let mark = origin != target && i == line
+                let color = if mark { ink(TUSK) } else if i > 0 && i < count { ink(LINE) } else { clear() }
+                v.rect("line-$i", ui.Box { h: fixed(SOURCE_DIVIDER), style: v.style(ui.Style { bg: color }) })
+                if i == count { break }
+                let live = has_camera(s.inventory, chosen[i].id)
+                let note = if !s.scanned { "Not checked" } else if live { "Connected" } else { "Disconnected" }
+                let name = chosen[i].name
+                v.row("so-${chosen[i].id}", ui.Box { h: fixed(52.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.stack("drag", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        if count > 1 {
+                            let st = ui.Style { bg: if i == origin { ink(HOVER) } else { clear() }, hover_bg: ink(RAISED), pressed_bg: ink(HOVER), radius: 6.0, pad: ui.Insets.zero() }
+                            v.button_box("action", "", .Fill, .Fill, v.style(st), .Idle)
+                            v.describe_label("Reorder $name, ${i + 1} of $count, $note. Use Up or Down.")
+                            v.on_drag { ev: ui.DragEvent => .Some(.DragCamera { index: i, event: ev }) }
+                            if i > 0 { v.on_key(.Up, ui.Mods {}, .MoveCamera { index: i, target: i - 1 }) }
+                            if i + 1 < count { v.on_key(.Down, ui.Mods {}, .MoveCamera { index: i, target: i + 1 }) }
+                        }
+                        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            if count > 1 {
+                                v.decorative()
+                                v.system_symbol("grip", "line.3.horizontal", 16.0, 13.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ui.Color.from_rgb(SOFT, 1.0) })
+                            }
+                            v.label_styled("${i + 1}", v.style(faint()))
+                            v.col("w", ui.Box { gap: 1.0 }) { mut v =>
+                                v.label_styled(name, v.style(strong()))
+                                v.label_styled(note, v.style(if live { type_style(11.5, TUSK, ui.FACE_REGULAR) } else { faint() }))
+                            }
+                        }
+                    }
+                    icon_ghost(mut v, "rm", "Remove", "xmark", .DropCamera { index: i })
                 }
-                if i > 0 { icon_ghost(mut v, "up", "Move up", "arrow.up", .RaiseCamera { index: i }) }
-                if i + 1 < chosen.len() { icon_ghost(mut v, "dn", "Move down", "arrow.down", .RaiseCamera { index: i + 1 }) }
-                icon_ghost(mut v, "rm", "Remove", "xmark", .DropCamera { index: i })
             }
         }
     }

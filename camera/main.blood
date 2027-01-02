@@ -7,7 +7,7 @@ priv extern service Video {
     fn start(mode: [u8]) -> i32 = "kn_cam_start"
     fn watch(path: [u8]) = "kn_cam_watch"
     fn tick() -> i32 = "kn_cam_tick"
-    fn open(id: [u8]) -> bool = "kn_cam_open"
+    fn open(id: [u8], fps: i32) -> bool = "kn_cam_open"
     fn configure(json: [u8]) = "kn_cam_configure"
     fn stop() = "kn_cam_stop"
     fn close() = "kn_cam_close"
@@ -15,8 +15,6 @@ priv extern service Video {
 
 @derive(std.Json)
 priv struct Profile { camera: CameraConfig = CameraConfig {} }
-
-priv struct LiveCamera { id: str, name: str, builtin: bool = false }
 
 @derive(std.Json)
 priv struct ResolvedOverlay {
@@ -60,7 +58,8 @@ priv fn inventory() -> Option<Vec<LiveCamera>> needs { Video } {
         let cam = Camera { id: fields[0].clone(), name: fields[1].clone() }
         if camera_problem(CameraConfig { sources: [cam.clone()] }) == "" {
             let builtin = fields.len() == 3 && fields[2] == "builtin"
-            items.push(LiveCamera { id: cam.id, name: cam.name, builtin })
+            let legacy_id = if fields.len() == 3 && fields[2].starts_with("mac:") { fields[2].clone() } else { "" }
+            items.push(LiveCamera { id: cam.id, name: cam.name, builtin, legacy_id })
         }
     }
     .Some(items)
@@ -182,6 +181,7 @@ priv fn load(path: str, managed: bool) -> Option<CameraConfig> needs { std.sys.F
 priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
     Video.watch(path)
     let current = ""
+    let current_fps = 30i32
     let current_builtin = false
     let retry = Map.new<str, u64>()
     let refresh: u64 = 0
@@ -222,15 +222,18 @@ priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std
         }
         let need_live = !cfg.sources.is_empty() || camera_fallback_builtin(cfg)
         let live = if need_live { inventory() ?? [] } else { Vec.new<LiveCamera>() }
+        let _ = reconcile_cameras(mut cfg, live)
         let available = candidates(cfg, live)
+        let fps = cfg.fps ?? 30
         let selected = false
         let switched = false
         for item in available {
             if (retry.lookup(item.id) ?? 0) > now { continue }
-            if current == item.id { selected = true; break }
+            if current == item.id && current_fps == fps { selected = true; break }
             if current != "" { Video.stop(); current = ""; current_builtin = false; last_configured = "" }
-            if Video.open(item.id) {
+            if Video.open(item.id, fps) {
                 current = item.id.clone()
+                current_fps = fps
                 label = item.name.clone()
                 current_builtin = item.builtin
                 selected = true
@@ -258,16 +261,19 @@ priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std
 
 priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let mode = args.get_cloned(0) ?? "menu"
-    if mode == "list" {
+    if mode == "list" || mode == "inventory" {
         let .Some(cameras) = inventory() else { return 1 }
         // Never offer an ambiguous hardware ID, even under distinct labels.
-        let unique = Vec.new<Camera>()
+        let unique = Vec.new<LiveCamera>()
         for item in cameras {
-            if find_unique(cameras, item.id).is_some() {
-                unique.push(Camera { id: item.id.clone(), name: item.name.clone() })
-            }
+            if find_unique(cameras, item.id).is_some() { unique.push(item.clone()) }
         }
-        std.sys.Stdio.write_out("${std.json.encode(unique)}\n") catch { std.sys.IoError { .. } => { return 1 } }
+        let raw = if mode == "inventory" { std.json.encode(unique) } else {
+            let listed = Vec.new<Camera>()
+            for item in unique { listed.push(Camera { id: item.id.clone(), name: item.name.clone() }) }
+            std.json.encode(listed)
+        }
+        std.sys.Stdio.write_out("$raw\n") catch { std.sys.IoError { .. } => { return 1 } }
         return 0
     }
     if mode == "controls" {

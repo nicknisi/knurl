@@ -117,10 +117,7 @@ bool kn_job(const uint8_t *program, size_t pn, const uint8_t *path, size_t n,
     int argc = 0;
     args[argc++] = exe;
     if (!strcmp(verb, "camera-list")) {
-        args[argc++] = "camera";
-        args[argc++] = "--config";
-        args[argc++] = config;
-        args[argc++] = "list";
+        args[argc++] = "inventory";
     } else if (!strcmp(verb, "camera-controls")) {
         args[argc++] = "camera";
         args[argc++] = "--config";

@@ -16,6 +16,8 @@ private func verifyBlack(_ buffer: CVPixelBuffer, width: Int, height: Int) {
 
 @main struct FrameTest {
     static func main() throws {
+        precondition(!isKnurlWriter(0))
+        precondition(!isKnurlWriter(getpid()))
         let frames = Frames()
         let t = CMTime(value: 123, timescale: 30)
 
@@ -73,11 +75,30 @@ private func verifyBlack(_ buffer: CVPixelBuffer, width: Int, height: Int) {
         let source = Port(camera, output: true)
         let sink = Port(camera, output: false)
         precondition(source.formats.count == 3 && sink.formats.count == 3)
+        for port in [source, sink] {
+            for i in [0, 1] {
+                precondition(port.formats[i].validFrameDurations == [duration, fastDuration])
+                precondition(port.formats[i].minFrameDuration == fastDuration)
+            }
+            precondition(port.formats[2].minFrameDuration == duration)
+        }
+        precondition(camera.interval == duration)
+        camera.setInterval(fastDuration)
+        let fast = frames.sample(src1080, t, interval: camera.interval)!
+        precondition(fast.duration == fastDuration && fast.imageBuffer === src1080)
+        let rates = try camera.deviceProperties(forProperties: [frameRateProp])
+        precondition(rates.propertiesDictionary[frameRateProp]?.value as? String == "60")
+        camera.resetInput()
+        precondition(camera.interval == duration)
+        camera.setInterval(fastDuration)
 
         let props = CMIOExtensionStreamProperties(dictionary: [:])
         props.activeFormatIndex = 2
         try source.setStreamProperties(props)
         precondition(camera.activeFormatIndex == 2)
+        precondition(camera.interval == duration)
+        camera.setInterval(fastDuration)
+        precondition(camera.interval == duration)
         let sourceProps = try source.streamProperties(forProperties: [.streamActiveFormatIndex])
         precondition(sourceProps.activeFormatIndex == 2)
 

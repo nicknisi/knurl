@@ -103,7 +103,7 @@ Choose **AU05 Vibe Key** or **MX Master 4**, then click a control on the picture
 
 Select **Knurl Camera** once in your meeting app. The virtual device stays in place while its separate worker switches physical sources. If the desk camera disappears, Knurl tries the next camera you chose, or sends black frames if none are available. It switches back when the desk camera returns. No audio is routed.
 
-First follow the [macOS Camera Extension or Linux loopback setup](camera/README.md). Open **Camera** in Settings, add only the cameras you want, put the preferred one first, choose **Enable camera**, and save. The manager starts the bridge for you. Or use:
+First follow the [macOS Camera Extension or Linux loopback setup](camera/README.md). Open **Camera** in Settings, add only the cameras you want, put the preferred one first, and choose **On**. Camera changes save automatically. On macOS, you can also choose **60 fps** for supported 720p and 1080p sources. The default and 4K rate is 30 fps. Or use:
 
 ```sh
 knurl camera list                         # names and private IDs, no video

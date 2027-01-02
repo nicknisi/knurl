@@ -204,7 +204,12 @@ priv fn pick_file_path(kind: str) -> Option<str> needs { GuiPreview } {
 priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc, GuiPreview } {
     if msg is .CheckFile {
+        let revision = state.revision
         reload(mut state)
+        if state.cameras && state.panel.pending.is_empty() && !state.locked &&
+            (revision != state.revision || GuiPreview.inventory_changed()) {
+            request_lights(mut state, "camera-list", mut cmds)
+        }
         cmds.after(std.time.millis(250), .CheckFile)
         return cmds
     }
@@ -295,7 +300,7 @@ pub fn main() -> u8 {
         let s = start(config_path())
         s.native_natural = ScrollPreferences.natural()
         let arg1 = std.os.args().get_cloned(1) ?? ""
-        let open_camera = !s.locked && (arg1 == "camera" || arg1 == "camera:scene" || arg1 == "camera:camera" || arg1 == "camera:sources")
+        let open_camera = !s.locked && (s.cameras || arg1 == "camera" || arg1 == "camera:scene" || arg1 == "camera:camera" || arg1 == "camera:sources")
         let sh = ui.Window.open(1280.0, 860.0, "Knurl", .Dark, ui.SurfaceMode.Standard { min_w_pt: 1060.0, min_h_pt: 600.0 })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
@@ -311,7 +316,7 @@ pub fn main() -> u8 {
         let slot = ui.ExternalSlot { raw: 1u32 }
         let preview_buf = Vec.filled<u8>(640u64 * 360u64 * 4u64, 0u8)
         let preview_seq: [u64; 1] = [0u64]
-        let preview_meta: [u32; 6] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let preview_meta: [u32; 7] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
         let preview_running = false
         let ev_empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
         let events = Vec.filled<ui.engine.HostEvent>(32u64, ev_empty)
@@ -343,11 +348,13 @@ pub fn main() -> u8 {
                 let new_shared = preview_meta[3] != 0u32
                 let new_mask = preview_meta[4]
                 let new_black = preview_meta[5] != 0u32
+                let new_fps = if preview_meta[6] == 60u32 { 60u32 } else { 30u32 }
                 if new_status != s.cam_preview_status || new_w != s.cam_preview_w || new_h != s.cam_preview_h ||
-                    new_shared != s.cam_preview_shared || new_mask != s.cam_preview_mask || new_black != s.cam_preview_black {
+                    new_shared != s.cam_preview_shared || new_mask != s.cam_preview_mask || new_black != s.cam_preview_black || new_fps != s.cam_preview_fps {
                     s.cam_preview_status = new_status
                     s.cam_preview_w = new_w
                     s.cam_preview_h = new_h
+                    s.cam_preview_fps = new_fps
                     s.cam_preview_shared = new_shared
                     s.cam_preview_mask = new_mask
                     s.cam_preview_black = new_black
