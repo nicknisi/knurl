@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/nicknisi/knurl/compare/v0.11.1...v0.12.0) (2027-01-02)
+
+
+### Features
+
+* **camera:** add digital framing and async face tracking ([#31](https://github.com/nicknisi/knurl/issues/31)) ([a44bcbc](https://github.com/nicknisi/knurl/commit/a44bcbc9214694b3d086a444d1afde79291f600a))
+* **gui:** drag overlays and corners on the camera preview ([#30](https://github.com/nicknisi/knurl/issues/30)) ([351126e](https://github.com/nicknisi/knurl/commit/351126ebfcba4450a86e953441f5e739d5ae82b9))
+
+
+### Bug Fixes
+
+* **camera:** cap per-frame tracker dt and guard Vision stats by epoch ([#32](https://github.com/nicknisi/knurl/issues/32)) ([af91d5b](https://github.com/nicknisi/knurl/commit/af91d5b94e98d66e5c766c36f2a3dc72612e0dba))
+
 ## [0.11.1](https://github.com/nicknisi/knurl/compare/v0.11.0...v0.11.1) (2027-01-02)
 
 
