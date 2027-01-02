@@ -8,23 +8,285 @@ priv struct Camera { id: str, name: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct CameraConfig { sources: Vec<Camera> = [], enabled: bool = false }
+priv struct UvcConfig {
+    @std.Json(omit_empty) auto_focus: Option<bool> = .None
+    @std.Json(omit_empty) focus: Option<i64> = .None
+    @std.Json(omit_empty) auto_white_balance: Option<bool> = .None
+    @std.Json(omit_empty) white_balance: Option<i64> = .None
+    @std.Json(omit_empty) auto_exposure: Option<bool> = .None
+    @std.Json(omit_empty) exposure: Option<i64> = .None
+    @std.Json(omit_empty) zoom: Option<i64> = .None
+    @std.Json(omit_empty) brightness: Option<i64> = .None
+    @std.Json(omit_empty) contrast: Option<i64> = .None
+    @std.Json(omit_empty) saturation: Option<i64> = .None
+    @std.Json(omit_empty) sharpness: Option<i64> = .None
+    @std.Json(omit_empty) hue: Option<i64> = .None
+    @std.Json(omit_empty) power_line: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ColorConfig {
+    @std.Json(omit_empty) brightness: Option<f64> = .None
+    @std.Json(omit_empty) contrast: Option<f64> = .None
+    @std.Json(omit_empty) saturation: Option<f64> = .None
+    @std.Json(omit_empty) hue: Option<f64> = .None
+    @std.Json(omit_empty) temperature: Option<f64> = .None
+    @std.Json(omit_empty) tint: Option<f64> = .None
+    @std.Json(omit_empty) exposure: Option<f64> = .None
+    @std.Json(omit_empty) sharpness: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CameraSettings {
+    @std.Json(omit_empty) uvc: Option<UvcConfig> = .None
+    @std.Json(omit_empty) color: Option<ColorConfig> = .None
+    @std.Json(omit_empty) mirror: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct OverlayConfig {
+    path: str
+    @std.Json(omit_empty) x: Option<f64> = .None
+    @std.Json(omit_empty) y: Option<f64> = .None
+    @std.Json(omit_empty) scale: Option<f64> = .None
+    @std.Json(omit_empty) opacity: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackgroundConfig {
+    mode: str = "none"
+    @std.Json(omit_empty) strength: Option<f64> = .None
+    @std.Json(omit_empty) color: Option<str> = .None
+    @std.Json(omit_empty) path: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LutConfig {
+    path: str = ""
+    @std.Json(omit_empty) intensity: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SceneConfig {
+    @std.Json(omit_empty) camera: Option<str> = .None
+    @std.Json(omit_empty) overlays: Vec<str> = []
+    @std.Json(omit_empty) background: Option<BackgroundConfig> = .None
+    @std.Json(omit_empty) lut: Option<LutConfig> = .None
+    @std.Json(omit_empty) zoom: Option<f64> = .None
+    @std.Json(omit_empty) pan_x: Option<f64> = .None
+    @std.Json(omit_empty) pan_y: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CameraConfig {
+    sources: Vec<Camera> = []
+    enabled: bool = false
+    @std.Json(omit_empty) fallback_builtin: Option<bool> = .None
+    @std.Json(omit_empty) active_scene: str = ""
+    @std.Json(omit_empty) active_overlays: Vec<str> = []
+    @std.Json(omit_empty) background: Option<BackgroundConfig> = .None
+    @std.Json(omit_empty) lut: Option<LutConfig> = .None
+    @std.Json(omit_empty) cameras: Map<str, CameraSettings> = Map.new()
+    @std.Json(omit_empty) overlays: Map<str, OverlayConfig> = Map.new()
+    @std.Json(omit_empty) scenes: Map<str, SceneConfig> = Map.new()
+}
+
+priv fn cam_no_ctrl(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) < 32 || s.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn cam_label_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 || s.starts_with("-") || s.ends_with("-") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn cam_id_ok(id: str) -> bool {
+    id.len() <= 512 && cam_no_ctrl(id) &&
+        (id.starts_with("mac:") || id.starts_with("usb:") || id.starts_with("linux:"))
+}
+
+priv fn cam_path_ok(p: str) -> bool { !p.trim().is_empty() && p.len() <= 1024 && cam_no_ctrl(p) }
+
+priv fn cam_hex_ok(c: str) -> bool {
+    if c.len() != 7 || c.byte(0) != 35 { return false }
+    for i in 1..7 {
+        let b = c.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn cam_f64_in(val: Option<f64>, lo: f64, hi: f64) -> bool {
+    let .Some(v) = val else { return true }
+    v >= lo && v <= hi
+}
+
+priv fn background_problem(bg: BackgroundConfig) -> str {
+    if bg.mode != "none" && bg.mode != "blur" && bg.mode != "color" && bg.mode != "image" {
+        return "Invalid camera background mode: ${bg.mode}"
+    }
+    if !cam_f64_in(bg.strength, 0.0, 40.0) { return "Background blur strength must be 0..40" }
+    if bg.color is .Some(c) {
+        if !cam_hex_ok(c) { return "Background color must be #RRGGBB" }
+    }
+    if bg.path is .Some(p) {
+        if !p.is_empty() && !cam_path_ok(p) { return "Invalid background image path" }
+    }
+    ""
+}
+
+priv fn lut_problem(lut: LutConfig) -> str {
+    if !lut.path.is_empty() && !cam_path_ok(lut.path) { return "Invalid LUT path" }
+    if !cam_f64_in(lut.intensity, 0.0, 1.0) { return "LUT intensity must be 0..1" }
+    ""
+}
+
+priv fn color_problem(c: ColorConfig) -> str {
+    if !cam_f64_in(c.brightness, -1.0, 1.0) { return "Color brightness must be -1..1" }
+    if !cam_f64_in(c.contrast, 0.0, 4.0) { return "Color contrast must be 0..4" }
+    if !cam_f64_in(c.saturation, 0.0, 4.0) { return "Color saturation must be 0..4" }
+    if !cam_f64_in(c.hue, -180.0, 180.0) { return "Color hue must be -180..180" }
+    if !cam_f64_in(c.temperature, -4000.0, 4000.0) { return "Color temperature shift must be -4000..4000" }
+    if !cam_f64_in(c.tint, -150.0, 150.0) { return "Color tint must be -150..150" }
+    if !cam_f64_in(c.exposure, -4.0, 4.0) { return "Color exposure must be -4..4" }
+    if !cam_f64_in(c.sharpness, 0.0, 2.0) { return "Color sharpness must be 0..2" }
+    ""
+}
+
+priv fn camera_fallback_builtin(cfg: CameraConfig) -> bool { cfg.fallback_builtin ?? false }
 
 priv fn camera_problem(cfg: CameraConfig) -> str {
-    if cfg.enabled && cfg.sources.is_empty() { return "Add a camera before enabling Knurl Camera" }
+    if cfg.enabled && cfg.sources.is_empty() && !camera_fallback_builtin(cfg) {
+        return "Add a camera before enabling Knurl Camera"
+    }
     if cfg.sources.len() > 8 { return "Choose up to eight cameras" }
     let seen = Set.new<str>()
     for source in cfg.sources {
-        if source.name.trim() == "" || source.name.len() > 192 || source.id.len() > 512 ||
-            !(source.id.starts_with("mac:") || source.id.starts_with("usb:") || source.id.starts_with("linux:")) {
+        if source.name.trim() == "" || source.name.len() > 192 || !cam_id_ok(source.id) || !cam_no_ctrl(source.name) {
             return "Choose a physical camera from the list"
-        }
-        for field in [source.id.clone(), source.name.clone()] {
-            for i in 0..field.len() {
-                if field.byte(i) < 32 || field.byte(i) == 127 { return "Invalid camera identifier or name" }
-            }
         }
         if !seen.insert(source.id.clone()) { return "Duplicate camera" }
     }
+    if cfg.cameras.len() > 16 { return "At most sixteen camera profiles are supported" }
+    for id in cfg.cameras.keys_view() {
+        if id != "builtin" && !cam_id_ok(id) { return "Invalid camera profile key: $id" }
+        let .Some(st) = cfg.cameras.get_view(id) else { continue }
+        if st.color is .Some(c) {
+            let why = color_problem(c)
+            if why != "" { return why }
+        }
+    }
+    if cfg.overlays.len() > 32 { return "At most thirty-two overlays are supported" }
+    for name in cfg.overlays.keys_view() {
+        if !cam_label_ok(name) || name == "clear" { return "Invalid overlay name: $name" }
+        let .Some(ov) = cfg.overlays.get_view(name) else { continue }
+        if !cam_path_ok(ov.path) { return "Invalid overlay path: $name" }
+        if !cam_f64_in(ov.x, -1.0, 2.0) || !cam_f64_in(ov.y, -1.0, 2.0) { return "Overlay position out of range: $name" }
+        if !cam_f64_in(ov.scale, 0.0, 4.0) { return "Overlay scale must be 0..4: $name" }
+        if !cam_f64_in(ov.opacity, 0.0, 1.0) { return "Overlay opacity must be 0..1: $name" }
+    }
+    for name in cfg.active_overlays {
+        if !cfg.overlays.contains(name) { return "Unknown active overlay: $name" }
+    }
+    if cfg.background is .Some(bg) {
+        let why = background_problem(bg)
+        if why != "" { return why }
+    }
+    if cfg.lut is .Some(lut) {
+        let why = lut_problem(lut)
+        if why != "" { return why }
+    }
+    if cfg.scenes.len() > 16 { return "At most sixteen scenes are supported" }
+    for name in cfg.scenes.keys_view() {
+        if !cam_label_ok(name) || name == "next" || name == "none" { return "Invalid scene name: $name" }
+        let .Some(sc) = cfg.scenes.get_view(name) else { continue }
+        if sc.camera is .Some(cam_id) {
+            if !cam_id.is_empty() && cam_id != "builtin" && !cam_id_ok(cam_id) { return "Invalid camera on scene $name" }
+        }
+        for ov in sc.overlays {
+            if !cfg.overlays.contains(ov) { return "Unknown overlay '$ov' on scene $name" }
+        }
+        if sc.background is .Some(bg) {
+            let why = background_problem(bg)
+            if why != "" { return why }
+        }
+        if sc.lut is .Some(lut) {
+            let why = lut_problem(lut)
+            if why != "" { return why }
+        }
+        if !cam_f64_in(sc.zoom, 1.0, 4.0) { return "Scene zoom must be 1..4: $name" }
+        if !cam_f64_in(sc.pan_x, -1.0, 1.0) || !cam_f64_in(sc.pan_y, -1.0, 1.0) {
+            return "Scene pan must be -1..1: $name"
+        }
+    }
+    if !cfg.active_scene.is_empty() && !cfg.scenes.contains(cfg.active_scene) {
+        return "Unknown active scene: ${cfg.active_scene}"
+    }
     ""
+}
+
+priv fn camera_active_overlays(cfg: CameraConfig) -> Vec<str> {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) { return sc.overlays.clone() }
+    }
+    cfg.active_overlays.clone()
+}
+
+priv fn camera_active_background(cfg: CameraConfig) -> BackgroundConfig {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
+            if sc.background is .Some(bg) { return bg.clone() }
+        }
+    }
+    cfg.background.clone() ?? BackgroundConfig {}
+}
+
+priv fn camera_active_lut(cfg: CameraConfig) -> Option<LutConfig> {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
+            if sc.lut is .Some(lut) { return .Some(lut.clone()) }
+        }
+    }
+    cfg.lut.clone()
+}
+
+priv fn valid_camera_action(action: str, cfg: CameraConfig) -> bool {
+    let p = action.split(":")
+    if p.len() < 2 || p[0] != "camera" { return false }
+    if p[1] == "preview" { return p.len() == 2 }
+    if p[1] == "scene" {
+        if p.len() != 3 { return false }
+        if p[2] == "none" { return true }
+        if p[2] == "next" { return !cfg.scenes.is_empty() }
+        return cfg.scenes.contains(p[2])
+    }
+    if p[1] == "overlay" {
+        if p.len() == 3 && p[2] == "clear" { return true }
+        if p.len() == 4 {
+            return cfg.overlays.contains(p[2]) && (p[3] == "toggle" || p[3] == "on" || p[3] == "off")
+        }
+        return false
+    }
+    if p[1] == "background" {
+        return p.len() == 3 && (p[2] == "toggle" || p[2] == "none" || p[2] == "blur" || p[2] == "color" || p[2] == "image")
+    }
+    if p[1] == "fallback" {
+        return p.len() == 3 && (p[2] == "toggle" || p[2] == "on" || p[2] == "off")
+    }
+    false
 }

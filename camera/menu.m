@@ -35,9 +35,10 @@ static const char NARWHAL[] =
 // Keep the editor and the video session out of the menu process.
 @interface KnurlMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property NSStatusItem *item;
-@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager, *restart, *version;
+@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager, *restart, *version, *scenesItem, *overlaysItem;
+@property NSMenu *sceneMenu, *overlayMenu;
 @property NSString *bin, *config, *runningBuild;
-@property NSTask *session, *editor, *extTask;
+@property NSTask *session, *editor, *extTask, *previewTask;
 @property NSMutableData *pending, *errPending;
 @property BOOL restarting;
 @end
@@ -119,13 +120,74 @@ static NSString *buildLabel(NSDictionary *info) {
     return buildLabel([NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:path] error:NULL]);
 }
 
+- (void)refreshCameraMenus {
+    if (!self.sceneMenu && !self.overlayMenu) return;
+    [self.sceneMenu removeAllItems];
+    [self.overlayMenu removeAllItems];
+    NSData *data = self.config.length ? [NSData dataWithContentsOfFile:self.config] : nil;
+    NSDictionary *root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSDictionary *cam = [root isKindOfClass:NSDictionary.class] && [root[@"camera"] isKindOfClass:NSDictionary.class]
+        ? root[@"camera"] : @{};
+    NSString *activeScene = [cam[@"active_scene"] isKindOfClass:NSString.class] ? cam[@"active_scene"] : @"";
+    NSDictionary *scenes = [cam[@"scenes"] isKindOfClass:NSDictionary.class] ? cam[@"scenes"] : @{};
+    NSDictionary *overlays = [cam[@"overlays"] isKindOfClass:NSDictionary.class] ? cam[@"overlays"] : @{};
+
+    if (self.sceneMenu) {
+        if (!scenes.count) {
+            NSMenuItem *empty = [self.sceneMenu addItemWithTitle:@"No scenes configured" action:NULL keyEquivalent:@""];
+            empty.enabled = NO;
+        } else {
+            NSMenuItem *none = [self.sceneMenu addItemWithTitle:@"None (Default)" action:@selector(selectScene:) keyEquivalent:@""];
+            none.target = self;
+            none.representedObject = @"none";
+            none.state = activeScene.length == 0 ? NSControlStateValueOn : NSControlStateValueOff;
+            [self.sceneMenu addItem:NSMenuItem.separatorItem];
+            for (NSString *name in [scenes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                NSMenuItem *mi = [self.sceneMenu addItemWithTitle:name action:@selector(selectScene:) keyEquivalent:@""];
+                mi.target = self;
+                mi.representedObject = name;
+                mi.state = [name isEqualToString:activeScene] ? NSControlStateValueOn : NSControlStateValueOff;
+            }
+        }
+    }
+
+    if (self.overlayMenu) {
+        if (!overlays.count) {
+            NSMenuItem *empty = [self.overlayMenu addItemWithTitle:@"No overlays configured" action:NULL keyEquivalent:@""];
+            empty.enabled = NO;
+        } else {
+            NSArray *activeList = nil;
+            if (activeScene.length && [scenes[activeScene] isKindOfClass:NSDictionary.class]) {
+                id ovs = scenes[activeScene][@"overlays"];
+                if ([ovs isKindOfClass:NSArray.class]) activeList = ovs;
+            } else if ([cam[@"active_overlays"] isKindOfClass:NSArray.class]) {
+                activeList = cam[@"active_overlays"];
+            }
+            NSSet *activeSet = [NSSet setWithArray:activeList ?: @[]];
+            for (NSString *name in [overlays.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                NSMenuItem *mi = [self.overlayMenu addItemWithTitle:name action:@selector(toggleOverlay:) keyEquivalent:@""];
+                mi.target = self;
+                mi.representedObject = name;
+                mi.state = [activeSet containsObject:name] ? NSControlStateValueOn : NSControlStateValueOff;
+            }
+            if (activeSet.count) {
+                [self.overlayMenu addItem:NSMenuItem.separatorItem];
+                NSMenuItem *clr = [self.overlayMenu addItemWithTitle:@"Clear Overlays" action:@selector(clearOverlays:) keyEquivalent:@""];
+                clr.target = self;
+            }
+        }
+    }
+}
+
 - (void)menuNeedsUpdate:(NSMenu *)menu {
+    (void)menu;
     NSString *installed = [self installedBuild];
     self.version.title = [NSString stringWithFormat:@"Running: Knurl %@", self.runningBuild];
     self.restart.title = !installed ? @"Restart unavailable: app missing" :
         [installed isEqual:self.runningBuild] ? @"Restart Knurl" :
         [NSString stringWithFormat:@"Restart into Knurl %@", installed];
     self.restart.enabled = installed != nil && !self.restarting;
+    [self refreshCameraMenus];
 }
 
 - (void)relaunch {
@@ -234,6 +296,44 @@ static NSString *buildLabel(NSDictionary *info) {
     if (![self.editor launchAndReturnError:&error]) [self alert:@"Settings unavailable" message:error.localizedDescription];
 }
 
+- (void)previewCamera:(id)sender {
+    (void)sender;
+    if (self.previewTask.running) {
+        [[NSRunningApplication runningApplicationWithProcessIdentifier:self.previewTask.processIdentifier]
+            activateWithOptions:NSApplicationActivateAllWindows];
+        return;
+    }
+    self.previewTask = [self task:@"KnurlDesktop" args:@[@"preview"]];
+    NSError *error = nil;
+    if (![self.previewTask launchAndReturnError:&error]) {
+        self.previewTask = nil;
+        [self alert:@"Camera preview unavailable" message:error.localizedDescription ?: @"Could not open camera preview."];
+    }
+}
+
+- (void)selectScene:(NSMenuItem *)item {
+    NSString *name = item.representedObject;
+    if (![name isKindOfClass:NSString.class] || !name.length) return;
+    [self command:@[@"camera", @"--config", self.config, @"scene", name] done:^(BOOL ok, NSString *text) {
+        if (!ok) [self alert:@"Scene switch failed" message:text];
+    }];
+}
+
+- (void)toggleOverlay:(NSMenuItem *)item {
+    NSString *name = item.representedObject;
+    if (![name isKindOfClass:NSString.class] || !name.length) return;
+    [self command:@[@"camera", @"--config", self.config, @"overlay", @"toggle", name] done:^(BOOL ok, NSString *text) {
+        if (!ok) [self alert:@"Overlay toggle failed" message:text];
+    }];
+}
+
+- (void)clearOverlays:(id)sender {
+    (void)sender;
+    [self command:@[@"camera", @"--config", self.config, @"overlay", @"clear"] done:^(BOOL ok, NSString *text) {
+        if (!ok) [self alert:@"Overlay clear failed" message:text];
+    }];
+}
+
 - (void)toggleLights:(NSMenuItem *)item {
     item.enabled = NO;
     self.lights.title = @"Lights: updating";
@@ -311,6 +411,15 @@ static NSString *buildLabel(NSDictionary *info) {
     self.lights = [self add:@"Lights: on demand" action:NULL];
     [self.item.menu addItem:NSMenuItem.separatorItem];
     [self add:@"Toggle Lights" action:@selector(toggleLights:)];
+    [self add:@"Preview Camera…" action:@selector(previewCamera:)];
+    self.scenesItem = [self add:@"Scene" action:NULL];
+    self.scenesItem.enabled = YES;
+    self.sceneMenu = [NSMenu new];
+    self.scenesItem.submenu = self.sceneMenu;
+    self.overlaysItem = [self add:@"Overlays" action:NULL];
+    self.overlaysItem.enabled = YES;
+    self.overlayMenu = [NSMenu new];
+    self.overlaysItem.submenu = self.overlayMenu;
     [self add:@"Camera Sources…" action:@selector(settings:)].tag = 1;
     [self add:@"Set Up Camera Extension…" action:@selector(extension:)];
     [self add:@"Remove Camera Extension…" action:@selector(extension:)].tag = 1;
@@ -333,8 +442,10 @@ static NSString *buildLabel(NSDictionary *info) {
 
 - (void)quit:(id)sender { [NSApp terminate:nil]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    (void)note;
     if (self.session.running) [self.session terminate];
     if (self.extTask.running) [self.extTask terminate];
+    if (self.previewTask.running) [self.previewTask terminate];
 }
 @end
 

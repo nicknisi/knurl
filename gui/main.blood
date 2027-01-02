@@ -27,6 +27,20 @@ priv struct Editor {
     light_kind: str = "toggle"
     light_val: str = "60"
     art: Vec<ui.ImageId> = []
+    cam_tab: u8 = 0u8
+    cam_profile_id: str = ""
+    cam_new_scene: str = ""
+    cam_new_ov_name: str = ""
+    cam_new_ov_path: str = ""
+    cam_bg_color: str = ""
+    cam_bg_path: str = ""
+    cam_lut_path: str = ""
+    cam_drag_key: str = ""
+    cam_drag_val: f64 = 0.0
+    cam_uvc_cam_id: str = ""
+    cam_uvc: Map<str, UvcRangeReading> = Map.new()
+    cam_rev: u64 = 0
+    cam_ipc_saved: bool = false
 }
 
 priv enum Msg {
@@ -35,9 +49,45 @@ priv enum Msg {
     ShowLights
     ShowCameras
     ToggleCamera
+    ToggleFallback
     AddCamera { item: Camera }
     RaiseCamera { index: u64 }
     DropCamera { index: u64 }
+    CamTab { tab: u8 }
+    CamPreviewOpen
+    CamRefreshControls
+    CamSelectProfile { id: str }
+    CamSelectScene { name: str }
+    CamNewSceneInput { value: str }
+    CamAddScene
+    CamDropScene { name: str }
+    CamSceneCamera { id: str }
+    CamSceneZoom { value: f64 }
+    CamScenePan { axis: u8, value: f64 }
+    CamMirror { value: str }
+    CamColor { field: str, value: Option<f64> }
+    CamUvcBool { field: str, value: Option<bool> }
+    CamUvcInt { field: str, value: Option<i64> }
+    CamLutPathDraft { value: str }
+    CamLutApply
+    CamLutClear
+    CamLutIntensity { value: f64 }
+    CamBgMode { mode: str }
+    CamBgStrength { value: f64 }
+    CamBgColorDraft { value: str }
+    CamBgColorApply { color: str }
+    CamBgPathDraft { value: str }
+    CamBgPathApply
+    CamNewOvName { value: str }
+    CamNewOvPath { value: str }
+    CamAddOverlay
+    CamDropOverlay { name: str }
+    CamToggleOverlay { name: str }
+    CamMoveOverlay { name: str, up: bool }
+    CamClearOverlays
+    CamOverlayNum { name: str, field: str, value: Option<f64> }
+    CamDrag { key: str, value: f64 }
+    CamDragCancel
     Request { command: str }
     Poll
     CheckFile
@@ -88,6 +138,25 @@ priv fn snapshot(path: str) -> Option<str> needs { std.sys.Fs } fails { Invalid,
     .Some(std.sys.Fs.read_text(path)?)
 }
 
+priv fn active_cam_profile_id(s: Editor) -> str {
+    if !s.cam_profile_id.is_empty() {
+        if s.cam_profile_id == "builtin" || has_camera(s.cfg.camera.sources, s.cam_profile_id) {
+            return s.cam_profile_id.clone()
+        }
+    }
+    if !s.cfg.camera.sources.is_empty() { return s.cfg.camera.sources[0].id.clone() }
+    "builtin"
+}
+
+priv fn sync_camera_drafts(mut s: Editor) {
+    let bg = camera_active_background(s.cfg.camera)
+    s.cam_bg_color = bg.color.clone() ?? "#1a2230"
+    s.cam_bg_path = bg.path.clone() ?? ""
+    let lut = camera_active_lut(s.cfg.camera)
+    s.cam_lut_path = if lut is .Some(l) { l.path.clone() } else { "" }
+    s.cam_rev += 1
+}
+
 priv fn load(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
     // Atomic replacement must update the dotfile, not unlink its symlink.
     if std.sys.Fs.exists(s.path)? {
@@ -124,12 +193,15 @@ priv fn start(path: str) -> Editor needs { std.sys.Fs } {
         std.json.Bad { .. } | std.Malformed { .. } => { s.status = "Malformed or unsupported JSON"; s.locked = true }
         std.sys.IoError { .. } => { s.status = "Cannot read this file"; s.locked = true }
     }
-    if !s.locked { sync_inspector(mut s) }
+    if !s.locked {
+        sync_inspector(mut s)
+        sync_camera_drafts(mut s)
+    }
     s
 }
 
 priv fn reload(mut s: Editor) needs { std.sys.Fs } {
-    if s.preview.is_some() || s.recording || s.panel.pending != "" { return }
+    if s.preview.is_some() || s.cam_drag_key != "" || s.recording || s.panel.pending != "" { return }
     let current = snapshot(s.path) catch {
         Invalid { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
             s.disk_warning = "Cannot read config. Keeping previous settings."
@@ -159,6 +231,7 @@ priv fn reload(mut s: Editor) needs { std.sys.Fs } {
     s.disk_warning = ""
     s.status = "Reloaded from disk"
     sync_inspector(mut s)
+    sync_camera_drafts(mut s)
 }
 
 priv fn persist(mut s: Editor, setting: Option<(u64, str)>) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -193,6 +266,45 @@ priv fn persist(mut s: Editor, setting: Option<(u64, str)>) needs { std.sys.Fs }
     s.error = false
 }
 
+// Camera settings save immediately like native Mac app preferences, without publishing
+// unfinished AU05/MX4 binding drafts.
+priv fn persist_camera(mut s: Editor, next_cam: CameraConfig) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if s.locked { fail Invalid { why: "Read only" } }
+    let cfg = parse(s.original ?? "{}")?
+    cfg.camera = next_cam.clone()
+    cfg.root.insert("camera", "{}")
+    let why = problem(cfg)
+    if why != "" { fail Invalid { why } }
+    let text = render(cfg)?
+    if snapshot(s.path)? != s.original { fail Invalid { why: "File changed on disk. Reopen before editing." } }
+    if s.original.is_none() {
+        let parent = std.path.parent(s.path) ?? ""
+        if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    }
+    let temp = std.sys.AtomicFile.create(s.path, 384)?
+    temp.write_all(text) catch { std.sys.IoError { kind, path } => {
+        temp.abort()
+        fail std.sys.IoError { kind, path }
+    } }
+    temp.commit()?
+    s.original = .Some(move text)
+    s.cfg.camera = next_cam.clone()
+    s.cfg.root.insert("camera", "{}")
+    s.disk_warning = ""
+    s.error = false
+    s.status = "Camera settings saved"
+    s.cam_ipc_saved = true
+}
+
+priv fn save_camera(mut s: Editor, next_cam: CameraConfig) needs { std.sys.Fs } {
+    s.error = true
+    s.cam_ipc_saved = false
+    persist_camera(mut s, next_cam) catch {
+        Invalid { why } => s.status = why.clone()
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.status = "Cannot save camera settings. Check file and permissions."
+    }
+}
+
 priv fn save(mut s: Editor, setting: Option<(u64, str)> = .None) needs { std.sys.Fs } {
     s.error = true
     persist(mut s, setting) catch {
@@ -201,8 +313,77 @@ priv fn save(mut s: Editor, setting: Option<(u64, str)> = .None) needs { std.sys
     }
 }
 
+priv fn get_cam_settings(cfg: CameraConfig, id: str) -> CameraSettings {
+    if cfg.cameras.get_view(id) is .Some(cs) { cs.to_owned() } else { CameraSettings {} }
+}
+
+priv fn uvc_empty(u: UvcConfig) -> bool {
+    u.auto_focus.is_none() && u.focus.is_none() && u.auto_white_balance.is_none() &&
+    u.white_balance.is_none() && u.auto_exposure.is_none() && u.exposure.is_none() &&
+    u.zoom.is_none() && u.brightness.is_none() && u.contrast.is_none() &&
+    u.saturation.is_none() && u.sharpness.is_none() && u.hue.is_none() && u.power_line.is_none()
+}
+
+priv fn color_empty(c: ColorConfig) -> bool {
+    c.brightness.is_none() && c.contrast.is_none() && c.saturation.is_none() &&
+    c.hue.is_none() && c.temperature.is_none() && c.tint.is_none() &&
+    c.exposure.is_none() && c.sharpness.is_none()
+}
+
+priv fn put_cam_settings(mut cfg: CameraConfig, id: str, mut cs: CameraSettings) {
+    if cs.uvc is .Some(u) { if uvc_empty(u) { cs.uvc = .None } }
+    if cs.color is .Some(c) { if color_empty(c) { cs.color = .None } }
+    if cs.uvc.is_none() && cs.color.is_none() && cs.mirror.is_none() {
+        let _ = cfg.cameras.remove(id)
+    } else {
+        cfg.cameras.insert(id.clone(), cs.clone())
+    }
+}
+
+priv fn update_active_bg(mut cfg: CameraConfig, bg: BackgroundConfig) {
+    let val: Option<BackgroundConfig> = if bg.mode == "none" && bg.strength.is_none() && bg.color.is_none() && bg.path.is_none() {
+        .None
+    } else {
+        .Some(bg.clone())
+    }
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.background = val
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return
+        }
+    }
+    cfg.background = val
+}
+
+priv fn update_active_lut(mut cfg: CameraConfig, lut: Option<LutConfig>) {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.lut = lut.clone()
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return
+        }
+    }
+    cfg.lut = lut.clone()
+}
+
+priv fn update_active_overlays(mut cfg: CameraConfig, list: Vec<str>) {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.overlays = list.clone()
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return
+        }
+    }
+    cfg.active_overlays = list.clone()
+}
+
 priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     if s.locked { return }
+    s.cam_ipc_saved = false
     let d = s.device
     let p = s.cfg.devices[d].selected
     match move msg {
@@ -214,23 +395,381 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             return
         }
         .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; return }
-        .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; return }
+        .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); return }
+        .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; sync_camera_drafts(mut s); return }
+        .CamPreviewOpen | .CamRefreshControls => return
+        .CamSelectProfile { id } => {
+            s.cam_profile_id = move id
+            s.cam_drag_key = ""
+            s.cam_uvc = Map.new()
+            s.cam_uvc_cam_id = ""
+            return
+        }
         .AddCamera { item } => {
-            if has_camera(s.cfg.camera.sources, item.id) || s.cfg.camera.sources.len() >= 8 { return }
-            s.cfg.camera.sources.push(move item)
-            s.cfg.root.insert("camera", "{}")
+            let next = s.cfg.camera.clone()
+            if has_camera(next.sources, item.id) || next.sources.len() >= 8 { return }
+            next.sources.push(move item)
+            save_camera(mut s, next)
+            return
         }
         .RaiseCamera { index } => {
-            if index == 0 || index >= s.cfg.camera.sources.len() { return }
-            s.cfg.camera.sources.swap(index, index - 1)
+            let next = s.cfg.camera.clone()
+            if index == 0 || index >= next.sources.len() { return }
+            next.sources.swap(index, index - 1)
+            save_camera(mut s, next)
+            return
         }
         .ToggleCamera => {
-            if s.cfg.camera.sources.is_empty() { return }
-            s.cfg.camera.enabled = !s.cfg.camera.enabled
+            let next = s.cfg.camera.clone()
+            if next.sources.is_empty() && !camera_fallback_builtin(next) { return }
+            next.enabled = !next.enabled
+            save_camera(mut s, next)
+            return
+        }
+        .ToggleFallback => {
+            let next = s.cfg.camera.clone()
+            let now_on = !camera_fallback_builtin(next)
+            next.fallback_builtin = if now_on { .Some(true) } else { .None }
+            if !now_on && next.sources.is_empty() { next.enabled = false }
+            save_camera(mut s, next)
+            return
         }
         .DropCamera { index } => {
-            s.cfg.camera.sources.try_remove(index)
-            if s.cfg.camera.sources.is_empty() { s.cfg.camera.enabled = false }
+            let next = s.cfg.camera.clone()
+            next.sources.try_remove(index)
+            if next.sources.is_empty() && !camera_fallback_builtin(next) { next.enabled = false }
+            save_camera(mut s, next)
+            return
+        }
+        .CamSelectScene { name } => {
+            let next = s.cfg.camera.clone()
+            if !name.is_empty() && !next.scenes.contains(name) { return }
+            next.active_scene = move name
+            save_camera(mut s, next)
+            if !s.error { sync_camera_drafts(mut s) }
+            return
+        }
+        .CamNewSceneInput { value } => { s.cam_new_scene = move value; return }
+        .CamAddScene => {
+            let name = s.cam_new_scene.trim()
+            if !cam_label_ok(name) || name == "next" || name == "none" {
+                s.error = true
+                s.status = "Use letters, numbers, hyphens or underscores for scene names"
+                return
+            }
+            let next = s.cfg.camera.clone()
+            if next.scenes.contains(name) {
+                s.error = true
+                s.status = "Scene '$name' already exists"
+                return
+            }
+            next.scenes.insert(name.clone(), SceneConfig {})
+            next.active_scene = name
+            save_camera(mut s, next)
+            if !s.error {
+                s.cam_new_scene = ""
+                sync_camera_drafts(mut s)
+            }
+            return
+        }
+        .CamDropScene { name } => {
+            let next = s.cfg.camera.clone()
+            next.scenes.remove(name)
+            if next.active_scene == name { next.active_scene = "" }
+            save_camera(mut s, next)
+            if !s.error { sync_camera_drafts(mut s) }
+            return
+        }
+        .CamSceneCamera { id } => {
+            let next = s.cfg.camera.clone()
+            if next.active_scene.is_empty() { return }
+            let .Some(sc_view) = next.scenes.get_view(next.active_scene) else { return }
+            let sc = sc_view.to_owned()
+            sc.camera = if id.is_empty() { .None } else { .Some(move id) }
+            next.scenes.insert(next.active_scene.clone(), sc)
+            save_camera(mut s, next)
+            return
+        }
+        .CamSceneZoom { value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            if next.active_scene.is_empty() { return }
+            let .Some(sc_view) = next.scenes.get_view(next.active_scene) else { return }
+            let sc = sc_view.to_owned()
+            sc.zoom = if value <= 1.01 { .None } else { .Some(value) }
+            if sc.zoom.is_none() { sc.pan_x = .None; sc.pan_y = .None }
+            next.scenes.insert(next.active_scene.clone(), sc)
+            save_camera(mut s, next)
+            return
+        }
+        .CamScenePan { axis, value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            if next.active_scene.is_empty() { return }
+            let .Some(sc_view) = next.scenes.get_view(next.active_scene) else { return }
+            let sc = sc_view.to_owned()
+            let clean: Option<f64> = if value > -0.01 && value < 0.01 { .None } else { .Some(value) }
+            if axis == 0u8 { sc.pan_x = clean } else { sc.pan_y = clean }
+            next.scenes.insert(next.active_scene.clone(), sc)
+            save_camera(mut s, next)
+            return
+        }
+        .CamMirror { value } => {
+            let id = active_cam_profile_id(s)
+            let next = s.cfg.camera.clone()
+            let cs = get_cam_settings(next, id)
+            cs.mirror = if value == "true" { .Some(true) } else if value == "false" { .Some(false) } else { .None }
+            put_cam_settings(mut next, id, mut cs)
+            save_camera(mut s, next)
+            return
+        }
+        .CamColor { field, value } => {
+            s.cam_drag_key = ""
+            let id = active_cam_profile_id(s)
+            let next = s.cfg.camera.clone()
+            let cs = get_cam_settings(next, id)
+            let col = cs.color.clone() ?? ColorConfig {}
+            match field {
+                "brightness" => col.brightness = value
+                "contrast" => col.contrast = value
+                "saturation" => col.saturation = value
+                "hue" => col.hue = value
+                "temperature" => col.temperature = value
+                "tint" => col.tint = value
+                "exposure" => col.exposure = value
+                "sharpness" => col.sharpness = value
+                _ => return
+            }
+            cs.color = .Some(col)
+            put_cam_settings(mut next, id, mut cs)
+            save_camera(mut s, next)
+            return
+        }
+        .CamUvcBool { field, value } => {
+            let id = active_cam_profile_id(s)
+            let next = s.cfg.camera.clone()
+            let cs = get_cam_settings(next, id)
+            let u = cs.uvc.clone() ?? UvcConfig {}
+            match field {
+                "auto_focus" => u.auto_focus = value
+                "auto_white_balance" => u.auto_white_balance = value
+                "auto_exposure" => u.auto_exposure = value
+                _ => return
+            }
+            cs.uvc = .Some(u)
+            put_cam_settings(mut next, id, mut cs)
+            save_camera(mut s, next)
+            return
+        }
+        .CamUvcInt { field, value } => {
+            s.cam_drag_key = ""
+            let id = active_cam_profile_id(s)
+            let next = s.cfg.camera.clone()
+            let cs = get_cam_settings(next, id)
+            let u = cs.uvc.clone() ?? UvcConfig {}
+            match field {
+                "focus" => { u.focus = value; if value.is_some() { u.auto_focus = .Some(false) } }
+                "white_balance" => { u.white_balance = value; if value.is_some() { u.auto_white_balance = .Some(false) } }
+                "exposure" => { u.exposure = value; if value.is_some() { u.auto_exposure = .Some(false) } }
+                "zoom" => u.zoom = value
+                "brightness" => u.brightness = value
+                "contrast" => u.contrast = value
+                "saturation" => u.saturation = value
+                "sharpness" => u.sharpness = value
+                "hue" => u.hue = value
+                "power_line" => u.power_line = value
+                _ => return
+            }
+            cs.uvc = .Some(u)
+            put_cam_settings(mut next, id, mut cs)
+            save_camera(mut s, next)
+            return
+        }
+        .CamLutPathDraft { value } => { s.cam_lut_path = move value; return }
+        .CamLutApply => {
+            let path_val = s.cam_lut_path.trim()
+            let next = s.cfg.camera.clone()
+            if path_val.is_empty() {
+                update_active_lut(mut next, .None)
+            } else {
+                let cur = camera_active_lut(next)
+                let intensity: Option<f64> = if cur is .Some(l) { l.intensity } else { .Some(1.0) }
+                update_active_lut(mut next, .Some(LutConfig { path: path_val, intensity }))
+            }
+            save_camera(mut s, next)
+            return
+        }
+        .CamLutClear => {
+            let next = s.cfg.camera.clone()
+            update_active_lut(mut next, .None)
+            save_camera(mut s, next)
+            if !s.error { s.cam_lut_path = ""; s.cam_rev += 1 }
+            return
+        }
+        .CamLutIntensity { value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let .Some(cur) = camera_active_lut(next) else { return }
+            update_active_lut(mut next, .Some(LutConfig { path: cur.path, intensity: .Some(value) }))
+            save_camera(mut s, next)
+            return
+        }
+        .CamBgMode { mode } => {
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_background(next)
+            let bg = BackgroundConfig {
+                mode: mode.clone(),
+                strength: if mode == "blur" && cur.strength.is_none() { .Some(12.0) } else { cur.strength },
+                color: if mode == "color" && cur.color.is_none() { .Some("#1a2230") } else { cur.color },
+                path: cur.path,
+            }
+            update_active_bg(mut next, bg)
+            save_camera(mut s, next)
+            if !s.error { sync_camera_drafts(mut s) }
+            return
+        }
+        .CamBgStrength { value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_background(next)
+            update_active_bg(mut next, BackgroundConfig { mode: cur.mode, strength: .Some(value), color: cur.color, path: cur.path })
+            save_camera(mut s, next)
+            return
+        }
+        .CamBgColorDraft { value } => { s.cam_bg_color = move value; return }
+        .CamBgColorApply { color } => {
+            let trimmed = color.trim()
+            if !cam_hex_ok(trimmed) {
+                s.error = true
+                s.status = "Use a hex color like #1a2230"
+                return
+            }
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_background(next)
+            update_active_bg(mut next, BackgroundConfig { mode: "color", strength: cur.strength, color: .Some(trimmed.clone()), path: cur.path })
+            save_camera(mut s, next)
+            if !s.error { s.cam_bg_color = trimmed; s.cam_rev += 1 }
+            return
+        }
+        .CamBgPathDraft { value } => { s.cam_bg_path = move value; return }
+        .CamBgPathApply => {
+            let trimmed = s.cam_bg_path.trim()
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_background(next)
+            let pval: Option<str> = if trimmed.is_empty() { .None } else { .Some(trimmed) }
+            update_active_bg(mut next, BackgroundConfig { mode: "image", strength: cur.strength, color: cur.color, path: pval })
+            save_camera(mut s, next)
+            return
+        }
+        .CamNewOvName { value } => { s.cam_new_ov_name = move value; return }
+        .CamNewOvPath { value } => { s.cam_new_ov_path = move value; return }
+        .CamAddOverlay => {
+            let name = s.cam_new_ov_name.trim()
+            let path_val = s.cam_new_ov_path.trim()
+            if !cam_label_ok(name) || name == "clear" {
+                s.error = true
+                s.status = "Use letters, numbers, hyphens or underscores for overlay names"
+                return
+            }
+            if !cam_path_ok(path_val) {
+                s.error = true
+                s.status = "Enter a PNG or SVG file path"
+                return
+            }
+            let next = s.cfg.camera.clone()
+            next.overlays.insert(name.clone(), OverlayConfig { path: path_val, opacity: .Some(1.0) })
+            let active = camera_active_overlays(next)
+            if !active.contains(name) { active.push(name) }
+            update_active_overlays(mut next, active)
+            save_camera(mut s, next)
+            if !s.error {
+                s.cam_new_ov_name = ""
+                s.cam_new_ov_path = ""
+                s.cam_rev += 1
+            }
+            return
+        }
+        .CamDropOverlay { name } => {
+            let next = s.cfg.camera.clone()
+            next.overlays.remove(name)
+            let kept = Vec.new<str>()
+            for item in next.active_overlays { if item != name { kept.push(item.clone()) } }
+            next.active_overlays = kept
+            let scene_names = Vec.new<str>()
+            for k in next.scenes.keys_view() { scene_names.push(k.clone()) }
+            for sk in scene_names {
+                if next.scenes.get_view(sk) is .Some(sc_view) {
+                    let sc = sc_view.to_owned()
+                    let ovs = Vec.new<str>()
+                    for item in sc.overlays { if item != name { ovs.push(item.clone()) } }
+                    sc.overlays = ovs
+                    next.scenes.insert(sk.clone(), sc)
+                }
+            }
+            save_camera(mut s, next)
+            return
+        }
+        .CamToggleOverlay { name } => {
+            let next = s.cfg.camera.clone()
+            if !next.overlays.contains(name) { return }
+            let cur = camera_active_overlays(next)
+            let out = Vec.new<str>()
+            let present = false
+            for item in cur {
+                if item == name { present = true } else { out.push(item.clone()) }
+            }
+            if !present { out.push(move name) }
+            update_active_overlays(mut next, out)
+            save_camera(mut s, next)
+            return
+        }
+        .CamMoveOverlay { name, up } => {
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_overlays(next)
+            for i in 0..cur.len() {
+                if cur[i] == name {
+                    if up && i > 0 { cur.swap(i, i - 1) }
+                    else if !up && i + 1 < cur.len() { cur.swap(i, i + 1) }
+                    break
+                }
+            }
+            update_active_overlays(mut next, cur)
+            save_camera(mut s, next)
+            return
+        }
+        .CamClearOverlays => {
+            let next = s.cfg.camera.clone()
+            update_active_overlays(mut next, Vec.new<str>())
+            save_camera(mut s, next)
+            return
+        }
+        .CamOverlayNum { name, field, value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let .Some(ov_view) = next.overlays.get_view(name) else { return }
+            let ov = ov_view.to_owned()
+            match field {
+                "opacity" => ov.opacity = value
+                "scale" => {
+                    ov.scale = value
+                    if value.is_none() { ov.x = .None; ov.y = .None }
+                }
+                "x" => ov.x = value
+                "y" => ov.y = value
+                _ => return
+            }
+            next.overlays.insert(move name, ov)
+            save_camera(mut s, next)
+            return
+        }
+        .CamDrag { key, value } => {
+            s.cam_drag_key = move key
+            s.cam_drag_val = value
+            return
+        }
+        .CamDragCancel => {
+            s.cam_drag_key = ""
+            return
         }
         .Target { name } => { choose_light(mut s.panel, name); return }
         .Level { name, kind, value } => {

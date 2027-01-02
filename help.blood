@@ -51,17 +51,24 @@ Give your desk camera an understudy. Knurl uses the first available
 source you approved and switches back when your favorite returns.
 
 Commands
-  list                 List physical cameras without opening them (default)
-  use NAME [NAME ...]  Replace the priority list using exact names or IDs
-  on                   Enable Knurl Camera in the manager
-  off                  Disable it without forgetting your sources
-  clear                Disable it and forget every approved source
-  run                  Run a foreground bridge, even when automatic mode is off
-  install | uninstall  Request extension setup or removal on macOS
+  list                     List physical cameras without opening them (default)
+  use NAME [NAME ...]      Replace the priority list using exact names or IDs
+  on | off | clear         Enable, disable, or forget approved sources
+  fallback on|off|toggle   Automatically use the built-in laptop camera when away
+  scene NAME|next|none     Switch active camera scene
+  overlay toggle|on|off N  Toggle or set an overlay layer (or 'overlay clear')
+  background MODE|toggle   Set background mode (none, blur, color, image, toggle)
+  controls [ID]            Read hardware UVC controls and ranges as JSON
+  preview                  Open the native live preview window (macOS)
+  run                      Run a foreground bridge, even when automatic mode is off
+  install | uninstall      Request extension setup or removal on macOS
 
 Examples
   knurl camera list
-  knurl camera use "Desk Camera" "Laptop Camera"
+  knurl camera use "Elgato Facecam 4K" "Insta360 Link 2C"
+  knurl camera fallback on
+  knurl camera scene main
+  knurl camera overlay toggle logo
   knurl camera on
 
 Select Knurl Camera in your video app. No available source? Black video.

@@ -102,11 +102,29 @@ priv fn merge_lights(mut s: Editor, found: Map<str, Light>) {
     s.status = "Save to use the discovered lights"
 }
 
+@derive(Copy, std.Json)
+priv struct UvcRangeReading {
+    min: i64 = 0
+    max: i64 = 100
+    step: i64 = 1
+    def: i64 = 0
+    cur: i64 = 0
+    is_bool: bool = false
+}
+
+@derive(std.Json)
+priv struct UvcControlsResponse {
+    camera_id: str = ""
+    camera_name: str = ""
+    uvc: Map<str, UvcRangeReading> = Map.new()
+}
+
 priv fn request_lights(mut s: Editor, command: str, mut cmds: ui.Cmds<Msg>)
     needs { LightJob, std.sys.Process, std.sys.Fs } {
     if s.locked || s.panel.pending != "" { return }
     s.error = true
-    if command != "discover" && command != "camera-list" {
+    let cam_req = command == "camera-list" || command == "camera-controls" || command.starts_with("camera-controls:")
+    if command != "discover" && !cam_req {
         if s.dirty { s.status = "Save changes before controlling lights"; return }
         if command != "all:status" && !valid_light_action("light:$command", s.cfg.lights) {
             s.status = "Use 1 to 100 percent or 2900 to 7000 K"
@@ -124,16 +142,20 @@ priv fn request_lights(mut s: Editor, command: str, mut cmds: ui.Cmds<Msg>)
     }
     s.panel.pending = command.clone()
     s.error = false
-    s.status = if command == "camera-list" { "Finding cameras..." } else if command == "discover" { "Finding lights..." } else { "Contacting lights..." }
+    s.status = if command == "camera-list" { "Finding cameras..." }
+        else if command.starts_with("camera-controls") { "Reading hardware camera controls..." }
+        else if command == "discover" { "Finding lights..." }
+        else { "Contacting lights..." }
     cmds.after(std.time.millis(75), .Poll)
 }
 
 priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
-    let buf = Vec.filled<u8>(8192, 0)
+    let buf = Vec.filled<u8>(16384, 0)
     let n = LightJob.take(mut buf)
     if n == 0 { cmds.after(std.time.millis(75), .Poll); return }
     let search = s.panel.pending == "discover"
     let cameras = s.panel.pending == "camera-list"
+    let controls = s.panel.pending.starts_with("camera-controls")
     s.panel.pending = ""
     let raw = if n > 0 { std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? "" } else { "" }
     if cameras {
@@ -143,6 +165,20 @@ priv fn poll_lights(mut s: Editor, mut cmds: ui.Cmds<Msg>) needs { LightJob } {
         s.inventory = result ?? []
         s.status = if s.error { "Camera helper unavailable. Install knurl-camera." }
             else if s.inventory.is_empty() { "No supported physical cameras found" } else { "Camera list updated" }
+        return
+    }
+    if controls {
+        let result: Option<UvcControlsResponse> = try std.json.decode<UvcControlsResponse>(raw)
+        if result is .Some(resp) {
+            s.cam_uvc_cam_id = resp.camera_id.clone()
+            s.cam_uvc = resp.uvc
+            s.error = false
+            s.status = if s.cam_uvc.is_empty() { "No USB UVC controls on this camera" } else { "Hardware controls loaded" }
+        } else {
+            s.cam_uvc = Map.new()
+            s.error = true
+            s.status = "Could not read camera hardware controls"
+        }
         return
     }
     if raw == "" { s.error = true; s.status = "Light request failed. Check the config and knurl installation."; return }

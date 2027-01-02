@@ -1,8 +1,119 @@
 namespace knurlgui
 
+priv extern service CamIpc {
+    fn send(req: [u8], mut reply: [u8]) -> i32 = "kn_cam_ipc"
+    fn spawn(exe: [u8], path: [u8], verb: [u8]) -> bool = "kn_spawn"
+}
+
+priv struct CamSliderMeta { key: str, drag: str, label: str, hint: str }
+
 priv fn has_camera(sources: Vec<Camera>, id: str) -> bool {
     for item in sources { if item.id == id { return true } }
     false
+}
+
+priv fn cam_ipc_reload() needs { CamIpc } {
+    let reply = Vec.filled<u8>(64, 0)
+    let _ = CamIpc.send("{\"cmd\":\"reload\"}\n", mut reply)
+}
+
+priv fn cam_ipc_clear_preview() needs { CamIpc } {
+    let reply = Vec.filled<u8>(64, 0)
+    let _ = CamIpc.send("{\"cmd\":\"clear_preview\"}\n", mut reply)
+}
+
+priv fn cam_ipc_drag(s: Editor, key: str, value: f64) needs { CamIpc } {
+    let cam_id = active_cam_profile_id(s)
+    let payload = ""
+    if key.starts_with("uvc:") {
+        let field = key[4..].clone()
+        let iv = std.f64.round(value).to_i64()
+        let auto_off = if field == "focus" { "\"auto_focus\":false," }
+            else if field == "white_balance" { "\"auto_white_balance\":false," }
+            else if field == "exposure" { "\"auto_exposure\":false," }
+            else { "" }
+        payload = "{\"cmd\":\"preview_patch\",\"camera_id\":${std.json.encode(cam_id)},\"uvc\":{$auto_off${std.json.encode(field)}:$iv}}\n"
+    } else if key.starts_with("color:") {
+        let field = key[6..].clone()
+        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"color\":{${std.json.encode(field)}:$value}}}\n"
+    } else if key == "scene:zoom" {
+        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"zoom\":$value}}\n"
+    } else if key == "scene:pan_x" {
+        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_x\":$value}}\n"
+    } else if key == "scene:pan_y" {
+        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_y\":$value}}\n"
+    } else if key == "bg:strength" {
+        let bg = camera_active_background(s.cfg.camera)
+        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"background\":{\"mode\":${std.json.encode(bg.mode)},\"strength\":$value}}}\n"
+    } else if key == "lut:intensity" {
+        if camera_active_lut(s.cfg.camera) is .Some(l) {
+            payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"lut\":{\"path\":${std.json.encode(l.path)},\"intensity\":$value}}}\n"
+        }
+    } else if key.starts_with("ov:") {
+        let rest = key[3..].clone()
+        let parts = rest.split(":")
+        if parts.len() == 2 {
+            let target_name = parts[0]
+            let field = parts[1]
+            let items = Vec.new<str>()
+            for ov_name in camera_active_overlays(s.cfg.camera) {
+                let .Some(ov) = s.cfg.camera.overlays.get_view(ov_name) else { continue }
+                let op = if ov_name == target_name && field == "opacity" { value } else { ov.opacity ?? 1.0 }
+                let sc_opt: Option<f64> = if ov_name == target_name && field == "scale" {
+                    if value <= 0.01 { .None } else { .Some(value) }
+                } else { ov.scale }
+                let xv = if ov_name == target_name && field == "x" { value } else { ov.x ?? 0.0 }
+                let yv = if ov_name == target_name && field == "y" { value } else { ov.y ?? 0.0 }
+                let entry = "{\"path\":${std.json.encode(ov.path)},\"opacity\":$op"
+                if sc_opt is .Some(sc) && sc > 0.01 {
+                    entry.push(",\"scale\":$sc,\"x\":$xv,\"y\":$yv")
+                }
+                entry.push("}")
+                items.push(entry)
+            }
+            payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"overlays\":[${std.text.join(items, ",")}]}}\n"
+        }
+    }
+    if !payload.is_empty() {
+        let reply = Vec.filled<u8>(64, 0)
+        let _ = CamIpc.send(payload, mut reply)
+    }
+}
+
+priv fn cam_slider_row(
+    s: Editor,
+    mut v: ui.View<Msg>,
+    meta: CamSliderMeta,
+    val: Option<f64>,
+    usual: f64,
+    min: f32,
+    max: f32,
+    step: f32,
+    warm: bool,
+    last: bool,
+    sw: f32,
+    readout_fn: |f64| -> str,
+    commit_fn: |f64| -> Msg,
+    reset_msg: Option<Msg>,
+) {
+    let dragging = s.cam_drag_key == meta.drag
+    let active = dragging || val.is_some()
+    let shown: f64 = if dragging { s.cam_drag_val } else { val ?? usual }
+    let text = if active { readout_fn(shown) } else { "Default" }
+    let dk = meta.drag.clone()
+    setting_row(mut v, meta.key, meta.label, meta.hint, last) { mut v =>
+        slider(mut v, "slider", meta.label, shown.to_f32(), ui.kit.SliderSpec { min, max, step, width: sw }, Track { warm, active },
+            { next: f32 => Msg.CamDrag { key: dk.clone(), value: next.to_f64() } },
+            { next: f32 => commit_fn(next.to_f64()) })
+        let tone = if active { TEXT } else { FAINT }
+        v.text_box("value", text, fixed(72.0), .Hug, v.style(ui.Style { text_align: .Some(.Right), ..type_style(12.5, tone, ui.FACE_MEDIUM) }))
+        if val.is_some() {
+            if reset_msg is .Some(rm) { icon_ghost(mut v, "reset", "Reset ${meta.label}", "arrow.counterclockwise", rm.clone()) }
+            else { v.spacer("reset", fixed(26.0), fixed(26.0)) }
+        } else {
+            v.spacer("reset", fixed(26.0), fixed(26.0))
+        }
+    }
 }
 
 priv fn camera_row(mut v: ui.View<Msg>, key: str, rank: Option<u64>, item: Camera, note: str, live: bool, tools: |mut ui.View<Msg>| -> ()) {
@@ -18,8 +129,10 @@ priv fn camera_row(mut v: ui.View<Msg>, key: str, rank: Option<u64>, item: Camer
 
 priv fn priority_group(s: Editor, mut v: ui.View<Msg>) {
     let chosen = s.cfg.camera.sources
-    setting_group(mut v, "priority", "Use the first one available") { mut v =>
-        if chosen.is_empty() { v.text("none", "No cameras chosen yet. Add one from the list of connected cameras.", v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0), ..muted() })) }
+    setting_group(mut v, "priority", "Backup priority order") { mut v =>
+        if chosen.is_empty() {
+            v.text("none", "No external cameras added yet. Add cameras from Connected cameras, or turn on built-in fallback below.", v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0), ..muted() }))
+        }
         for i in 0..chosen.len() {
             let live = has_camera(s.inventory, chosen[i].id)
             let note = if !s.scanned { "Not checked yet" } else if live { "Connected" } else { "Not connected" }
@@ -53,31 +166,341 @@ priv fn available_group(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn fallback_group(s: Editor, mut v: ui.View<Msg>) {
+    let on = camera_fallback_builtin(s.cfg.camera)
+    setting_group(mut v, "fallback", "Travel & undock fallback") { mut v =>
+        setting_row(mut v, "builtin-fb", "Fall back to built-in camera when away", "Uses the laptop's built-in camera automatically when desk cameras are unplugged, and switches back when you reconnect.", true) { mut v =>
+            segments(mut v, "fb-toggle", fixed(104.0), ["Off", "On"], .Some(if on { 1 } else { 0 })) { i =>
+                if (i == 1) == on { Msg.Idle } else { Msg.ToggleFallback }
+            }
+        }
+    }
+}
+
+priv fn scenes_group(s: Editor, mut v: ui.View<Msg>, sw: f32) {
+    let cam = s.cfg.camera
+    let names = Vec.new<str>()
+    for k in cam.scenes.keys_view() { names.push(k.clone()) }
+    names.sort()
+    setting_group(mut v, "scenes", "Scenes") { mut v =>
+        v.row("scene-tabs", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+            scope_tab(mut v, "sc-none", "Default", cam.active_scene == "", .CamSelectScene { name: "" })
+            for name in names {
+                scope_tab(mut v, "sc-$name", name, cam.active_scene == name, .CamSelectScene { name: name.clone() })
+            }
+        }
+        hairline(mut v, "sc-add-line")
+        v.row("scene-add", ui.Box { h: fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+            v.field("new-scene-${s.cam_rev}", "New scene name (e.g. main, desk, clean)", s.cam_new_scene, ui.FieldSpec { style: entry_style(mut v, s.cam_new_scene) }) { move val => Msg.CamNewSceneInput { value: move val } }
+            button(mut v, "add-scene", "Add scene", false, .CamAddScene)
+        }
+        if !cam.active_scene.is_empty() {
+            if cam.scenes.get_view(cam.active_scene) is .Some(sc) {
+                hairline(mut v, "sc-cfg-line")
+                let active_name = cam.active_scene.clone()
+                v.row("sc-head", ui.Box { h: fixed(44.0), gap: 10.0, align: .Center }) { mut v =>
+                    v.label_styled("Scene: $active_name", v.style(strong()))
+                    v.space()
+                    ghost(mut v, "drop-scene", "Delete scene", .CamDropScene { name: active_name.clone() })
+                }
+                let pref = sc.camera.clone() ?? ""
+                v.row("sc-cam", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                    v.label_styled("Preferred camera:", v.style(muted()))
+                    scope_tab(mut v, "pref-auto", "Priority list", pref == "", .CamSceneCamera { id: "" })
+                    for src in cam.sources {
+                        scope_tab(mut v, "pref-${src.id}", src.name, pref == src.id, .CamSceneCamera { id: src.id.clone() })
+                    }
+                    scope_tab(mut v, "pref-builtin", "Built-in", pref == "builtin", .CamSceneCamera { id: "builtin" })
+                }
+                hairline(mut v, "sc-zoom-line")
+                let z = sc.zoom
+                cam_slider_row(s, mut v, CamSliderMeta { key: "sc-zoom", drag: "scene:zoom", label: "Digital zoom", hint: "1.0x to 4.0x framing crop" }, z, 1.0, 1.0, 4.0, 0.05, false, z.is_none(), sw,
+                    { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamSceneZoom { value: x } }, .Some(.CamSceneZoom { value: 1.0 }))
+                if z is .Some(zv) && zv > 1.01 {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "sc-panx", drag: "scene:pan_x", label: "Pan horizontal", hint: "Left to right within zoomed frame" }, sc.pan_x, 0.0, -1.0, 1.0, 0.05, false, false, sw,
+                        { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamScenePan { axis: 0u8, value: x } }, .Some(.CamScenePan { axis: 0u8, value: 0.0 }))
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "sc-pany", drag: "scene:pan_y", label: "Pan vertical", hint: "Bottom to top within zoomed frame" }, sc.pan_y, 0.0, -1.0, 1.0, 0.05, false, true, sw,
+                        { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamScenePan { axis: 1u8, value: x } }, .Some(.CamScenePan { axis: 1u8, value: 0.0 }))
+                }
+            }
+        }
+    }
+}
+
+priv fn uvc_int_val(u: UvcConfig, field: str) -> Option<f64> {
+    let raw: Option<i64> = match field {
+        "focus" => u.focus
+        "white_balance" => u.white_balance
+        "exposure" => u.exposure
+        "zoom" => u.zoom
+        "brightness" => u.brightness
+        "contrast" => u.contrast
+        "saturation" => u.saturation
+        "sharpness" => u.sharpness
+        "hue" => u.hue
+        _ => .None
+    }
+    if raw is .Some(n) { .Some(n.to_f64()) } else { .None }
+}
+
+priv fn uvc_bool_row(mut v: ui.View<Msg>, key: str, label: str, hint: str, val: Option<bool>, field: str, last: bool) {
+    let sel: Option<u64> = if val is .Some(b) { .Some(if b { 2 } else { 1 }) } else { .Some(0) }
+    let f = field.clone()
+    setting_row(mut v, key, label, hint, last) { mut v =>
+        segments(mut v, "seg", fixed(210.0), ["Unchanged", "Manual", "Auto"], sel) { i =>
+            let next: Option<bool> = if i == 0 { .None } else { .Some(i == 2) }
+            Msg.CamUvcBool { field: f.clone(), value: next }
+        }
+    }
+}
+
+priv fn color_tab_view(s: Editor, mut v: ui.View<Msg>, sw: f32) {
+    let cam = s.cfg.camera
+    let pid = active_cam_profile_id(s)
+    v.row("cam-profiles", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.label_styled("Camera profile:", v.style(muted()))
+        for src in cam.sources {
+            scope_tab(mut v, "prof-${src.id}", src.name, pid == src.id, .CamSelectProfile { id: src.id.clone() })
+        }
+        scope_tab(mut v, "prof-builtin", "Built-in", pid == "builtin", .CamSelectProfile { id: "builtin" })
+        v.space()
+        if std.os.macos() && pid != "builtin" {
+            button(mut v, "read-uvc", "Read UVC controls", false, .CamRefreshControls)
+        }
+    }
+
+    let cs = get_cam_settings(cam, pid)
+    let u = cs.uvc.clone() ?? UvcConfig {}
+    let col = cs.color.clone() ?? ColorConfig {}
+
+    if std.os.macos() && pid != "builtin" {
+        setting_group(mut v, "uvc-hw", "Hardware camera controls (USB UVC)") { mut v =>
+            if s.cam_uvc.is_empty() || s.cam_uvc_cam_id != pid {
+                v.text("no-uvc", "Choose Read UVC controls to load focus, white balance, exposure, and zoom ranges from this USB camera.", v.style(ui.Style { pad: ui.Insets.xy(0.0, 12.0), ..muted() }))
+            } else {
+                if s.cam_uvc.contains("auto_focus") {
+                    uvc_bool_row(mut v, "uvc-af", "Auto focus", "Switch to Manual to control focus distance", u.auto_focus, "auto_focus", !s.cam_uvc.contains("focus"))
+                }
+                if s.cam_uvc.get_view("focus") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-focus", drag: "uvc:focus", label: "Focus", hint: "Hardware lens focus (${r.min}..${r.max})" }, uvc_int_val(u, "focus"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "focus", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "focus", value: .None }))
+                }
+                if s.cam_uvc.contains("auto_white_balance") {
+                    uvc_bool_row(mut v, "uvc-awb", "Auto white balance", "Switch to Manual to lock Kelvin", u.auto_white_balance, "auto_white_balance", !s.cam_uvc.contains("white_balance"))
+                }
+                if s.cam_uvc.get_view("white_balance") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-wb", drag: "uvc:white_balance", label: "White balance", hint: "Hardware color temperature (${r.min}..${r.max} K)" }, uvc_int_val(u, "white_balance"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(50, r.step).to_f32(), true, false, sw,
+                        { x => "${std.f64.round(x).to_i64()} K" }, { x => Msg.CamUvcInt { field: "white_balance", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "white_balance", value: .None }))
+                }
+                if s.cam_uvc.contains("auto_exposure") {
+                    uvc_bool_row(mut v, "uvc-ae", "Auto exposure", "Switch to Manual for fixed shutter time", u.auto_exposure, "auto_exposure", !s.cam_uvc.contains("exposure"))
+                }
+                if s.cam_uvc.get_view("exposure") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-exp", drag: "uvc:exposure", label: "Exposure", hint: "Hardware exposure (${r.min}..${r.max})" }, uvc_int_val(u, "exposure"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "exposure", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "exposure", value: .None }))
+                }
+                if s.cam_uvc.get_view("zoom") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-zoom", drag: "uvc:zoom", label: "Hardware zoom", hint: "Camera zoom (${r.min}..${r.max})" }, uvc_int_val(u, "zoom"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "zoom", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "zoom", value: .None }))
+                }
+                if s.cam_uvc.get_view("brightness") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-bri", drag: "uvc:brightness", label: "Hardware brightness", hint: "Sensor brightness" }, uvc_int_val(u, "brightness"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "brightness", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "brightness", value: .None }))
+                }
+                if s.cam_uvc.get_view("contrast") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-con", drag: "uvc:contrast", label: "Hardware contrast", hint: "Sensor contrast" }, uvc_int_val(u, "contrast"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "contrast", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "contrast", value: .None }))
+                }
+                if s.cam_uvc.get_view("saturation") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-sat", drag: "uvc:saturation", label: "Hardware saturation", hint: "Sensor saturation" }, uvc_int_val(u, "saturation"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "saturation", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "saturation", value: .None }))
+                }
+                if s.cam_uvc.get_view("sharpness") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-shp", drag: "uvc:sharpness", label: "Hardware sharpness", hint: "Sensor sharpness" }, uvc_int_val(u, "sharpness"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, false, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "sharpness", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "sharpness", value: .None }))
+                }
+                if s.cam_uvc.get_view("hue") is .Some(r) {
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "uvc-hue", drag: "uvc:hue", label: "Hardware hue", hint: "Sensor hue" }, uvc_int_val(u, "hue"), r.cur.to_f64(), r.min.to_f32(), r.max.to_f32(), std.num.max(1, r.step).to_f32(), false, true, sw,
+                        { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamUvcInt { field: "hue", value: .Some(std.f64.round(x).to_i64()) } }, .Some(.CamUvcInt { field: "hue", value: .None }))
+                }
+            }
+        }
+    }
+
+    setting_group(mut v, "gpu-color", "Image & color (GPU, works on every camera)") { mut v =>
+        let mir_sel: Option<u64> = if cs.mirror is .Some(b) { .Some(if b { 2 } else { 1 }) } else { .Some(0) }
+        setting_row(mut v, "mirror", "Mirror video horizontally", "Flips the camera feed without flipping overlays", false) { mut v =>
+            segments(mut v, "mir-seg", fixed(210.0), ["Default", "Off", "On"], mir_sel) { i =>
+                Msg.CamMirror { value: if i == 0 { "" } else if i == 1 { "false" } else { "true" } }
+            }
+        }
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-temp", drag: "color:temperature", label: "White balance shift", hint: "Warmer or cooler color tone" }, col.temperature, 0.0, -2500.0, 2500.0, 50.0, true, false, sw,
+            { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamColor { field: "temperature", value: .Some(x) } }, .Some(.CamColor { field: "temperature", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-tint", drag: "color:tint", label: "Tint", hint: "Green to magenta balance" }, col.tint, 0.0, -100.0, 100.0, 2.0, false, false, sw,
+            { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamColor { field: "tint", value: .Some(x) } }, .Some(.CamColor { field: "tint", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-exp", drag: "color:exposure", label: "Exposure", hint: "Software EV compensation" }, col.exposure, 0.0, -2.0, 2.0, 0.1, false, false, sw,
+            { x => "${std.f64.round(x * 10.0).to_i64()} / 10 EV" }, { x => Msg.CamColor { field: "exposure", value: .Some(x) } }, .Some(.CamColor { field: "exposure", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-bri", drag: "color:brightness", label: "Brightness", hint: "Lift or darken overall frame" }, col.brightness, 0.0, -0.5, 0.5, 0.02, false, false, sw,
+            { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamColor { field: "brightness", value: .Some(x) } }, .Some(.CamColor { field: "brightness", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-con", drag: "color:contrast", label: "Contrast", hint: "100% is neutral" }, col.contrast, 1.0, 0.5, 2.0, 0.05, false, false, sw,
+            { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamColor { field: "contrast", value: .Some(x) } }, .Some(.CamColor { field: "contrast", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-sat", drag: "color:saturation", label: "Saturation", hint: "0% is grayscale, 100% is neutral" }, col.saturation, 1.0, 0.0, 2.0, 0.05, false, false, sw,
+            { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamColor { field: "saturation", value: .Some(x) } }, .Some(.CamColor { field: "saturation", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-hue", drag: "color:hue", label: "Hue", hint: "Color wheel rotation in degrees" }, col.hue, 0.0, -180.0, 180.0, 2.0, false, false, sw,
+            { x => "${std.f64.round(x).to_i64()} deg" }, { x => Msg.CamColor { field: "hue", value: .Some(x) } }, .Some(.CamColor { field: "hue", value: .None }))
+        cam_slider_row(s, mut v, CamSliderMeta { key: "col-shp", drag: "color:sharpness", label: "Sharpness", hint: "Luminance sharpening" }, col.sharpness, 0.0, 0.0, 2.0, 0.05, false, true, sw,
+            { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamColor { field: "sharpness", value: .Some(x) } }, .Some(.CamColor { field: "sharpness", value: .None }))
+    }
+
+    let lut = camera_active_lut(cam)
+    let lut_active = lut is .Some(l) && !l.path.is_empty()
+    setting_group(mut v, "lut-group", "Color look (.cube 3D LUT)") { mut v =>
+        v.row("lut-path", ui.Box { h: fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+            v.field("lut-in-${s.cam_rev}", "Path to .cube LUT, e.g. ~/.config/knurl/luts/warm.cube", s.cam_lut_path, ui.FieldSpec { style: entry_style(mut v, s.cam_lut_path) }) { move val => Msg.CamLutPathDraft { value: move val } }
+            button(mut v, "lut-apply", "Apply", false, .CamLutApply)
+            if lut_active { ghost(mut v, "lut-clear", "Clear", .CamLutClear) }
+        }
+        if lut is .Some(l) && !l.path.is_empty() {
+            hairline(mut v, "lut-line")
+            cam_slider_row(s, mut v, CamSliderMeta { key: "lut-int", drag: "lut:intensity", label: "LUT intensity", hint: "Blend look over camera image" }, l.intensity, 1.0, 0.0, 1.0, 0.05, false, true, sw,
+                { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamLutIntensity { value: x } }, .None)
+        }
+    }
+}
+
+priv fn overlays_bg_tab_view(s: Editor, mut v: ui.View<Msg>, sw: f32) {
+    let cam = s.cfg.camera
+    let active_ovs = camera_active_overlays(cam)
+    let scope_note = if cam.active_scene.is_empty() { "Active overlays (Default)" } else { "Active overlays for scene '${cam.active_scene}'" }
+
+    setting_group(mut v, "overlays-group", scope_note) { mut v =>
+        v.row("ov-add", ui.Box { h: fixed(52.0), gap: 8.0, align: .Center }) { mut v =>
+            v.field("ov-name-${s.cam_rev}", "Name (e.g. logo)", s.cam_new_ov_name, ui.FieldSpec { style: entry_style(mut v, s.cam_new_ov_name) }) { move val => Msg.CamNewOvName { value: move val } }
+            v.field("ov-path-${s.cam_rev}", "Path (~/.config/knurl/overlays/logo.svg or .png)", s.cam_new_ov_path, ui.FieldSpec { style: entry_style(mut v, s.cam_new_ov_path) }) { move val => Msg.CamNewOvPath { value: move val } }
+            button(mut v, "ov-add-btn", "Add", false, .CamAddOverlay)
+        }
+        let all_names = Vec.new<str>()
+        for k in cam.overlays.keys_view() { all_names.push(k.clone()) }
+        all_names.sort()
+        if all_names.is_empty() {
+            hairline(mut v, "ov-empty-line")
+            v.text("ov-none", "No overlays yet. Add transparent PNG or SVG files and toggle them on or off anytime.", v.style(ui.Style { pad: ui.Insets.xy(0.0, 12.0), ..muted() }))
+        } else {
+            for name in all_names {
+                let .Some(ov) = cam.overlays.get_view(name) else { continue }
+                let is_on = active_ovs.contains(name)
+                hairline(mut v, "ov-line-$name")
+                v.row("ov-row-$name", ui.Box { h: fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+                    v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                        v.label_styled(name, v.style(strong()))
+                        v.label_styled(ov.path, v.style(faint()))
+                    }
+                    if is_on {
+                        icon_ghost(mut v, "ov-up-$name", "Move $name earlier", "arrow.up", .CamMoveOverlay { name: name.clone(), up: true })
+                        icon_ghost(mut v, "ov-dn-$name", "Move $name later", "arrow.down", .CamMoveOverlay { name: name.clone(), up: false })
+                    }
+                    let nm = name.clone()
+                    segments(mut v, "ov-on-$name", fixed(96.0), ["Off", "On"], .Some(if is_on { 1 } else { 0 })) { i =>
+                        if (i == 1) == is_on { Msg.Idle } else { Msg.CamToggleOverlay { name: nm.clone() } }
+                    }
+                    icon_ghost(mut v, "ov-rm-$name", "Remove $name", "xmark", .CamDropOverlay { name: name.clone() })
+                }
+                let nm2 = name.clone()
+                cam_slider_row(s, mut v, CamSliderMeta { key: "ov-op-$name", drag: "ov:$name:opacity", label: "Opacity", hint: "Transparency for $name" }, ov.opacity, 1.0, 0.0, 1.0, 0.05, false, false, sw,
+                    { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamOverlayNum { name: nm2.clone(), field: "opacity", value: .Some(x) } }, .Some(.CamOverlayNum { name: name.clone(), field: "opacity", value: .None }))
+                let nm3 = name.clone()
+                let scaled = ov.scale is .Some(sv) && sv > 0.01
+                cam_slider_row(s, mut v, CamSliderMeta { key: "ov-sc-$name", drag: "ov:$name:scale", label: "Size", hint: "Reset for full-frame 16:9, or scale a logo/badge" }, ov.scale, 0.0, 0.0, 1.0, 0.02, false, !scaled, sw,
+                    { x => if x <= 0.01 { "Full" } else { "${std.f64.round(x * 100.0).to_i64()}%" } },
+                    { x => Msg.CamOverlayNum { name: nm3.clone(), field: "scale", value: if x <= 0.01 { .None } else { .Some(x) } } },
+                    .Some(.CamOverlayNum { name: name.clone(), field: "scale", value: .None }))
+                if scaled {
+                    let nm4 = name.clone()
+                    let nm5 = name.clone()
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "ov-x-$name", drag: "ov:$name:x", label: "Horizontal position", hint: "Left (0%) to right (100%)" }, ov.x, 0.0, 0.0, 1.0, 0.02, false, false, sw,
+                        { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamOverlayNum { name: nm4.clone(), field: "x", value: .Some(x) } }, .Some(.CamOverlayNum { name: name.clone(), field: "x", value: .None }))
+                    cam_slider_row(s, mut v, CamSliderMeta { key: "ov-y-$name", drag: "ov:$name:y", label: "Vertical position", hint: "Top (0%) to bottom (100%)" }, ov.y, 0.0, 0.0, 1.0, 0.02, false, true, sw,
+                        { x => "${std.f64.round(x * 100.0).to_i64()}%" }, { x => Msg.CamOverlayNum { name: nm5.clone(), field: "y", value: .Some(x) } }, .Some(.CamOverlayNum { name: name.clone(), field: "y", value: .None }))
+                }
+            }
+            if !active_ovs.is_empty() {
+                hairline(mut v, "ov-clr-line")
+                v.row("ov-clr", ui.Box { h: fixed(44.0), align: .Center }) { mut v =>
+                    v.space()
+                    ghost(mut v, "clear-ov", "Clear active overlays", .CamClearOverlays)
+                }
+            }
+        }
+    }
+
+    let bg = camera_active_background(cam)
+    let modes = ["none", "blur", "color", "image"]
+    let mode_idx: Option<u64> = if bg.mode == "blur" { .Some(1) } else if bg.mode == "color" { .Some(2) } else if bg.mode == "image" { .Some(3) } else { .Some(0) }
+    setting_group(mut v, "bg-group", "Background (Apple Vision person segmentation)") { mut v =>
+        setting_row(mut v, "bg-mode", "Background effect", "Composited behind overlays on Apple Silicon", bg.mode == "none") { mut v =>
+            segments(mut v, "bg-seg", fixed(260.0), ["None", "Blur", "Color", "Image"], mode_idx) { i =>
+                Msg.CamBgMode { mode: modes[i].clone() }
+            }
+        }
+        if bg.mode == "blur" {
+            cam_slider_row(s, mut v, CamSliderMeta { key: "bg-blur", drag: "bg:strength", label: "Blur strength", hint: "Soft portrait bokeh to strong privacy blur" }, bg.strength, 12.0, 1.0, 40.0, 1.0, false, true, sw,
+                { x => "${std.f64.round(x).to_i64()}" }, { x => Msg.CamBgStrength { value: x } }, .None)
+        } else if bg.mode == "color" {
+            v.row("bg-color", ui.Box { h: fixed(52.0), gap: 8.0, align: .Center }) { mut v =>
+                v.field("bg-col-in-${s.cam_rev}", "#1a2230", s.cam_bg_color, ui.FieldSpec { style: entry_style(mut v, s.cam_bg_color) }) { move val => Msg.CamBgColorDraft { value: move val } }
+                button(mut v, "bg-col-apply", "Apply", false, .CamBgColorApply { color: s.cam_bg_color.clone() })
+                ghost(mut v, "bg-slate", "Slate", .CamBgColorApply { color: "#1a2230" })
+                ghost(mut v, "bg-green", "Green", .CamBgColorApply { color: "#00b140" })
+            }
+        } else if bg.mode == "image" {
+            v.row("bg-img", ui.Box { h: fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+                v.field("bg-img-in-${s.cam_rev}", "Path to background image (PNG/JPG)", s.cam_bg_path, ui.FieldSpec { style: entry_style(mut v, s.cam_bg_path) }) { move val => Msg.CamBgPathDraft { value: move val } }
+                button(mut v, "bg-img-apply", "Apply", false, .CamBgPathApply)
+            }
+        }
+    }
+}
+
 priv fn camera_view(s: Editor, mut v: ui.View<Msg>, w: f32) {
     let chosen = s.cfg.camera.sources
+    let can_enable = !chosen.is_empty() || camera_fallback_builtin(s.cfg.camera)
     let on = s.cfg.camera.enabled
-    page_head(mut v, "Knurl Camera", "One camera for your calls that follows whichever real camera is plugged in.") { mut v =>
+    page_head(mut v, "Knurl Camera", "720p, 1080p, and 4K virtual camera. Changes save automatically.") { mut v =>
+        if std.os.macos() { button(mut v, "preview", "Preview", false, .CamPreviewOpen) }
         button(mut v, "scan", "Refresh", false, .ShowCameras)
-        if !chosen.is_empty() {
+        if can_enable {
             segments(mut v, "enable", fixed(104.0), ["Off", "On"], .Some(if on { 1 } else { 0 })) { i =>
                 if (i == 1) == on { Msg.Idle } else { Msg.ToggleCamera }
             }
         }
     }
+    v.row("cam-tabs", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+        scope_tab(mut v, "ctab-0", "Sources & Scenes", s.cam_tab == 0u8, .CamTab { tab: 0u8 })
+        scope_tab(mut v, "ctab-1", "Camera & Color", s.cam_tab == 1u8, .CamTab { tab: 1u8 })
+        scope_tab(mut v, "ctab-2", "Overlays & Background", s.cam_tab == 2u8, .CamTab { tab: 2u8 })
+    }
     let wide = w >= 868.0
+    let sw = std.num.max(120.0, std.num.min(260.0, w - 440.0))
     v.scroll("camera", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 24.0 } }) { mut v =>
-        if wide {
-            v.row("columns", ui.Box { gap: 20.0, align: .Start }) { mut v =>
-                v.col("a", ui.Box {}) { mut v => priority_group(s, mut v) }
-                v.col("b", ui.Box {}) { mut v => available_group(s, mut v) }
+        if s.cam_tab == 0u8 {
+            if wide {
+                v.row("columns", ui.Box { gap: 20.0, align: .Start }) { mut v =>
+                    v.col("a", ui.Box {}) { mut v => priority_group(s, mut v) }
+                    v.col("b", ui.Box {}) { mut v => available_group(s, mut v) }
+                }
+            } else {
+                priority_group(s, mut v)
+                available_group(s, mut v)
             }
+            fallback_group(s, mut v)
+            scenes_group(s, mut v, sw)
+            let setup = if std.os.macos() { "First time? Choose Set Up Camera Extension in the Knurl menu." }
+                else { "Needs a v4l2loopback device named Knurl Camera." }
+            v.text("setup", "$setup Knurl switches back automatically when a higher-priority camera returns.", v.style(muted()))
+        } else if s.cam_tab == 1u8 {
+            color_tab_view(s, mut v, sw)
         } else {
-            priority_group(s, mut v)
-            available_group(s, mut v)
+            overlays_bg_tab_view(s, mut v, sw)
         }
-        let setup = if std.os.macos() { "First time? Choose Set Up Camera Extension in the Knurl menu." }
-            else { "Needs a v4l2loopback device named Knurl Camera." }
-        v.text("setup", "$setup Knurl switches back when a camera higher on the list returns, and shows black when none are connected.", v.style(muted()))
-        v.text("scope", "While Knurl is running, only apps that use Knurl Camera can start video from these cameras.", v.style(faint()))
     }
 }

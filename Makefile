@@ -73,8 +73,12 @@ test: all
 	  Darwin) clang -Wall -Wextra -Werror tests/fn.m native/job.c -framework AppKit -framework CoreAudio \
 	            -framework IOKit -framework CoreGraphics -o "$$tmp/fn"; "$$tmp/fn"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror tests/menu.m -framework AppKit -o "$$tmp/menu"; "$$tmp/menu" "$$tmp"; \
-	          xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
-	          "$$tmp/frames" ;; \
+	        clang -fobjc-arc -Wall -Wextra -Werror camera/uvc.m tests/uvc.m -framework Foundation -framework IOKit -o "$$tmp/uvc"; "$$tmp/uvc"; \
+	        clang -fobjc-arc -Wall -Wextra -Werror camera/pipeline.m tests/pipeline.m -framework Foundation -framework AppKit \
+	            -framework CoreImage -framework CoreVideo -framework Vision -framework ImageIO -o "$$tmp/pipeline"; "$$tmp/pipeline"; \
+	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only camera/preview.m; \
+	        xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
+	        "$$tmp/frames" ;; \
 	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c; \
 	         clang -Wall -Wextra -Werror tests/frames.c -o "$$tmp/frames"; "$$tmp/frames" ;; \
 	esac

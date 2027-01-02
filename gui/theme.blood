@@ -218,7 +218,7 @@ priv fn slider(
 
 // Draw a shortcut as keycaps and anything else as one chip.
 priv fn keycaps(mut v: ui.View<Msg>, key: str, action: str) {
-    let plain = action.starts_with("exec:") || action.starts_with("light:") || !action.contains("+")
+    let plain = action.starts_with("exec:") || action.starts_with("light:") || action.starts_with("camera:") || !action.contains("+")
     v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
         let words: Vec<str> = []
         if plain { words.push(format_action(action)) } else { for part in action.split("+") { words.push(format_key_token(part)) } }

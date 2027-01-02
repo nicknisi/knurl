@@ -139,7 +139,7 @@ priv fn save_bar(s: Editor, mut v: ui.View<Msg>) {
         let tone = if warning { WARN } else { TEXT }
         v.text_box("status", if busy { note } else { short_path(s.path) }, .Fill, .Hug, v.style(if busy { type_style(13.0, tone, ui.FACE_MEDIUM) } else { faint() }))
         v.describe_live_polite()
-        button(mut v, "save", "Save", s.dirty, .Save)
+        if !s.cameras || s.dirty { button(mut v, "save", "Save", s.dirty, .Save) }
     }
 }
 
@@ -192,7 +192,7 @@ priv fn upload_asset(mut sh: ui.Window, id: u32) -> ui.ImageId needs { DeviceAss
 }
 
 priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-    needs { std.sys.Fs, std.sys.Process, LightJob } {
+    needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc } {
     if msg is .CheckFile {
         reload(mut state)
         cmds.after(std.time.millis(250), .CheckFile)
@@ -206,12 +206,44 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
         poll_lights(mut state, mut cmds)
         return cmds
     }
+    if msg is .CamPreviewOpen {
+        let program = std.sys.Process.self_path() ?? ""
+        let dir = std.path.parent(program) ?? ""
+        let exe = if program.ends_with("/gui/knurlgui") { "$dir/../knurl" } else { "$dir/knurl" }
+        if !CamIpc.spawn(exe, state.path, "preview") {
+            state.error = true
+            state.status = "Could not open camera preview"
+        }
+        return cmds
+    }
+    if msg is .CamDrag { key, value } {
+        let k = key.clone()
+        update(mut state, .CamDrag { key: k.clone(), value })
+        cam_ipc_drag(state, k, value)
+        return cmds
+    }
+    if msg is .CamDragCancel {
+        update(mut state, .CamDragCancel)
+        cam_ipc_clear_preview()
+        return cmds
+    }
     let refresh = msg is .ShowLights
     let cameras = msg is .ShowCameras
+    let want_uvc = msg is .CamRefreshControls || (msg is .CamTab { tab } && tab == 1u8) || msg is .CamSelectProfile { .. }
     let app = msg is .AddApp
     let rec = msg is .StartRecord
     update(mut state, move msg)
+    if state.cam_ipc_saved { cam_ipc_reload() }
     if cameras { request_lights(mut state, "camera-list", mut cmds) }
+    if want_uvc && std.os.macos() {
+        let pid = active_cam_profile_id(state)
+        if pid != "builtin" {
+            let cmd = if pid.is_empty() { "camera-controls" } else { "camera-controls:$pid" }
+            request_lights(mut state, cmd, mut cmds)
+        } else {
+            state.cam_uvc = Map.new()
+        }
+    }
     if refresh && !state.cfg.lights.is_empty() && !state.dirty {
         request_lights(mut state, "all:status", mut cmds)
     }
@@ -222,17 +254,16 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, LightJob, DeviceAssets, ScrollPreferences } {
+    provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, DeviceAssets, ScrollPreferences } {
         let s = start(config_path())
         s.native_natural = ScrollPreferences.natural()
-        if !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera" {
-            update(mut s, .ShowCameras)
-        }
+        let open_camera = !s.locked && (std.os.args().get_cloned(1) ?? "") == "camera"
         let sh = ui.Window.open(1280.0, 860.0, "Knurl", .Dark, ui.SurfaceMode.Standard { min_w_pt: 1060.0, min_h_pt: 600.0 })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         for id in 0..ART_COUNT { s.art.push(upload_asset(mut sh, id.to_u32())) }
         let scene = ui.Scene.new<Msg>(1280.0, 860.0)
+        if open_camera { ui.dispatch_with(mut scene, mut s, Msg.ShowCameras, draw, handle_message) }
         ui.dispatch_with(mut scene, mut s, Msg.CheckFile, draw, handle_message)
         sh.run_with(mut scene, mut s, 16u64, draw, handle_message)
         0u8

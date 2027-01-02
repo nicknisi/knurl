@@ -57,6 +57,26 @@ int main(int argc, char **argv) {
         while (!menu.launches && limit.timeIntervalSinceNow > 0)
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
         assert(menu.launches == 1 && !menu.session);
-        puts("Menu version detection, editor protection and ordered restart passed");
+
+        // Verify Scene & Overlay submenus populate from config.json with accurate checkmarks.
+        NSString *cfgPath = [dir stringByAppendingPathComponent:@"cam.json"];
+        NSString *cfgJson = @"{\"camera\":{\"active_scene\":\"main\",\"overlays\":{\"logo\":{\"path\":\"~/logo.svg\"},\"lower\":{\"path\":\"~/lower.png\"}},\"scenes\":{\"main\":{\"overlays\":[\"logo\"]},\"clean\":{\"overlays\":[]}}}}";
+        assert([cfgJson writeToFile:cfgPath atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        menu.config = cfgPath;
+        menu.sceneMenu = [NSMenu new];
+        menu.overlayMenu = [NSMenu new];
+        [menu menuNeedsUpdate:items];
+        // None + separator + clean + main = 4 items
+        assert(menu.sceneMenu.numberOfItems == 4);
+        assert([[menu.sceneMenu itemAtIndex:3].title isEqual:@"main"]);
+        assert([menu.sceneMenu itemAtIndex:3].state == NSControlStateValueOn);
+        assert([menu.sceneMenu itemAtIndex:2].state == NSControlStateValueOff);
+        // logo (on) + lower (off) + separator + Clear Overlays = 4 items
+        assert(menu.overlayMenu.numberOfItems == 4);
+        assert([[menu.overlayMenu itemAtIndex:0].title isEqual:@"logo"]);
+        assert([menu.overlayMenu itemAtIndex:0].state == NSControlStateValueOn);
+        assert([[menu.overlayMenu itemAtIndex:1].title isEqual:@"lower"]);
+        assert([menu.overlayMenu itemAtIndex:1].state == NSControlStateValueOff);
+        puts("Menu version detection, editor protection, ordered restart and camera menus passed");
     }
 }

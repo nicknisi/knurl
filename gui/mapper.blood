@@ -51,9 +51,10 @@ priv fn rename_binding(mut p: Profile, old_input: str, new_input: str) {
 }
 
 priv fn action_category(action: str) -> u8 {
-    if action == "" { return 5u8 }
+    if action == "" { return 6u8 }
     if action == "fn" || action == "mic" || action == "none" || action == "missioncontrol" { return 3u8 }
     if action.starts_with("exec:") { return 4u8 }
+    if action.starts_with("camera:") { return 5u8 }
     if action.starts_with("light:") { return 2u8 }
     if "middleclick backclick forwardclick scrollleft scrollright wheelup wheeldown".split(" ").contains(action) {
         return 1u8
@@ -144,6 +145,20 @@ priv fn format_action(action: str) -> str {
         let short = parts[parts.len() - 1]
         if short == "" { return "Run command" }
         return "Run $short"
+    }
+    if action.starts_with("camera:") {
+        let p = action.split(":")
+        if p.len() == 2 && p[1] == "preview" { return "Camera preview" }
+        if p.len() == 3 && p[1] == "scene" {
+            if p[2] == "next" { return "Next scene" }
+            if p[2] == "none" { return "Default scene" }
+            return "Scene: ${p[2]}"
+        }
+        if p.len() == 3 && p[1] == "overlay" && p[2] == "clear" { return "Clear overlays" }
+        if p.len() == 4 && p[1] == "overlay" { return "Overlay ${p[2]} ${p[3]}" }
+        if p.len() == 3 && p[1] == "background" { return "Background ${p[2]}" }
+        if p.len() == 3 && p[1] == "fallback" { return "Fallback ${p[2]}" }
+        return action.clone()
     }
     if action.starts_with("light:") {
         let p = action.split(":")

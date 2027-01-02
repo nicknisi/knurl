@@ -268,6 +268,9 @@ int32_t kn_cam_tick(void) {
     return -1;
 }
 
+void kn_cam_watch(const uint8_t *path, size_t n) { (void)path; (void)n; }
+void kn_cam_configure(const uint8_t *json, size_t n) { (void)json; (void)n; }
+
 void kn_cam_close(void) {
     kn_cam_stop();
     if (output >= 0) close(output);

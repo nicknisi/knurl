@@ -7,33 +7,60 @@ let deviceID = UUID(uuidString: "E537B72D-8598-4CE1-B75F-413E825DE0D1")!
 let sourceID = UUID(uuidString: "734C20BA-6FDC-49E2-9D89-62C8315BE107")!
 let sinkID = UUID(uuidString: "05970D96-F466-4E49-8025-AEDF0F8118E9")!
 let demand = CMIOExtensionProperty(rawValue: "4cc_knrq_glob_0000")
+let activeFormatProp = CMIOExtensionProperty(rawValue: "4cc_knrf_glob_0000")
+let readerCountProp = CMIOExtensionProperty(rawValue: "4cc_knrc_glob_0000")
 let duration = CMTime(value: 1, timescale: 30)
 
 final class Frames {
-    let black: CVPixelBuffer
-    let format: CMVideoFormatDescription
+    static let resolutions: [(width: Int, height: Int)] = [
+        (1280, 720),
+        (1920, 1080),
+        (3840, 2160),
+    ]
+
+    let formats: [CMVideoFormatDescription]
+    private(set) var blacks: [CVPixelBuffer?]
 
     init() {
-        var image: CVPixelBuffer?
-        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
-        precondition(CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_32BGRA, attributes, &image) == 0)
-        black = image!
-        CVPixelBufferLockBaseAddress(black, [])
-        let bytes = CVPixelBufferGetBytesPerRow(black) * 720
-        CVPixelBufferGetBaseAddress(black)!.assumingMemoryBound(to: UInt32.self)
-            .initialize(repeating: 0xff000000, count: bytes / 4)
-        CVPixelBufferUnlockBaseAddress(black, [])
-        var description: CMVideoFormatDescription?
-        precondition(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: black,
-                                                                 formatDescriptionOut: &description) == 0)
-        format = description!
+        formats = Self.resolutions.map { width, height in
+            var description: CMVideoFormatDescription?
+            precondition(CMVideoFormatDescriptionCreate(
+                allocator: nil,
+                codecType: kCVPixelFormatType_32BGRA,
+                width: Int32(width),
+                height: Int32(height),
+                extensions: nil,
+                formatDescriptionOut: &description
+            ) == 0)
+            return description!
+        }
+        blacks = Array(repeating: nil, count: Self.resolutions.count)
     }
 
-    func sample(_ image: CVPixelBuffer?, _ time: CMTime) -> CMSampleBuffer? {
+    func blackBuffer(for index: Int) -> CVPixelBuffer {
+        if let existing = blacks[index] { return existing }
+        let (width, height) = Self.resolutions[index]
+        var image: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        precondition(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes, &image) == 0)
+        let buffer = image!
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let bytes = CVPixelBufferGetBytesPerRow(buffer) * height
+        CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt32.self)
+            .initialize(repeating: 0xff000000, count: bytes / 4)
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        blacks[index] = buffer
+        return buffer
+    }
+
+    func sample(_ image: CVPixelBuffer?, formatIndex: Int = 1, _ time: CMTime) -> CMSampleBuffer? {
+        guard formats.indices.contains(formatIndex) else { return nil }
+        let format = formats[formatIndex]
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         var result: CMSampleBuffer?
         let valid = image.map { CMVideoFormatDescriptionMatchesImageBuffer(format, imageBuffer: $0) } ?? false
-        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: valid ? image! : black,
+        let buffer = valid ? image! : blackBuffer(for: formatIndex)
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: buffer,
               formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result) == 0 else { return nil }
         return result
     }
@@ -54,8 +81,10 @@ final class Port: NSObject, CMIOExtensionStreamSource {
     }
 
     var formats: [CMIOExtensionStreamFormat] {
-        [CMIOExtensionStreamFormat(formatDescription: camera.frames.format, maxFrameDuration: duration,
-                                  minFrameDuration: duration, validFrameDurations: nil)]
+        camera.frames.formats.map {
+            CMIOExtensionStreamFormat(formatDescription: $0, maxFrameDuration: duration,
+                                      minFrameDuration: duration, validFrameDurations: nil)
+        }
     }
     var availableProperties: Set<CMIOExtensionProperty> {
         output ? [.streamActiveFormatIndex, .streamFrameDuration] :
@@ -63,7 +92,7 @@ final class Port: NSObject, CMIOExtensionStreamSource {
     }
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let result = CMIOExtensionStreamProperties(dictionary: [:])
-        result.activeFormatIndex = 0
+        result.activeFormatIndex = output ? camera.activeFormatIndex : camera.sinkFormatIndex
         result.frameDuration = duration
         if !output {
             result.sinkBufferQueueSize = 3
@@ -71,7 +100,18 @@ final class Port: NSObject, CMIOExtensionStreamSource {
         }
         return result
     }
-    func setStreamProperties(_ properties: CMIOExtensionStreamProperties) throws {}
+    func setStreamProperties(_ properties: CMIOExtensionStreamProperties) throws {
+        if let index = properties.activeFormatIndex {
+            guard Frames.resolutions.indices.contains(index) else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(kCMIOHardwareIllegalOperationError))
+            }
+            if output {
+                camera.setActiveFormat(index)
+            } else {
+                camera.sinkFormatIndex = index
+            }
+        }
+    }
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {
         output || client.signingID == "com.github.nicknisi.knurl.camera"
     }
@@ -103,43 +143,68 @@ final class Provider: NSObject, CMIOExtensionProviderSource {
 
 final class Camera: NSObject, CMIOExtensionDeviceSource {
     let frames = Frames()
-    private var device: CMIOExtensionDevice!
+    var activeFormatIndex = 1
+    var sinkFormatIndex = 1
+    private var device: CMIOExtensionDevice?
     private lazy var source = Port(self, output: true)
     private lazy var sink = Port(self, output: false)
     private var timer: DispatchSourceTimer?
     private var readers = 0
+    private var lastPublishedReaders = 0
     private var receiving = false
     private var generation = 0
     private var latest: CVPixelBuffer?
     private var lastFrame: UInt64 = 0
 
     func publish() throws -> CMIOExtensionDevice {
-        device = CMIOExtensionDevice(localizedName: "Knurl Camera", deviceID: deviceID,
-                                     legacyDeviceID: deviceID.uuidString, source: self)
-        try device.addStream(source.stream)
-        try device.addStream(sink.stream)
-        return device
+        let published = CMIOExtensionDevice(localizedName: "Knurl Camera", deviceID: deviceID,
+                                            legacyDeviceID: deviceID.uuidString, source: self)
+        device = published
+        try published.addStream(source.stream)
+        try published.addStream(sink.stream)
+        return published
     }
 
     var availableProperties: Set<CMIOExtensionProperty> {
-        [.deviceModel, .deviceTransportType, demand]
+        [.deviceModel, .deviceTransportType, demand, activeFormatProp, readerCountProp]
     }
     func deviceProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionDeviceProperties {
         let result = CMIOExtensionDeviceProperties(dictionary: [:])
         result.model = "Knurl Camera"
         result.transportType = 0x76697274 // 'virt'
         if properties.contains(demand) { result.setPropertyState(demandState, forProperty: demand) }
+        if properties.contains(activeFormatProp) { result.setPropertyState(formatState, forProperty: activeFormatProp) }
+        if properties.contains(readerCountProp) { result.setPropertyState(readerCountState, forProperty: readerCountProp) }
         return result
     }
     func setDeviceProperties(_ properties: CMIOExtensionDeviceProperties) throws {}
     private var demandState: CMIOExtensionPropertyState<AnyObject> {
         CMIOExtensionPropertyState(value: (readers > 0 ? "1" : "0") as NSString)
     }
+    private var formatState: CMIOExtensionPropertyState<AnyObject> {
+        CMIOExtensionPropertyState(value: String(activeFormatIndex) as NSString)
+    }
+    private var activeReaderCount: Int {
+        max(readers, source.stream.streamingClients.count)
+    }
+    private var readerCountState: CMIOExtensionPropertyState<AnyObject> {
+        CMIOExtensionPropertyState(value: String(activeReaderCount) as NSString)
+    }
+
+    func setActiveFormat(_ index: Int) {
+        guard Frames.resolutions.indices.contains(index) else { return }
+        activeFormatIndex = index
+        if let image = latest, !CMVideoFormatDescriptionMatchesImageBuffer(frames.formats[index], imageBuffer: image) {
+            latest = nil
+        }
+        device?.notifyPropertiesChanged([activeFormatProp: formatState])
+    }
 
     func start() {
         readers += 1
+        lastPublishedReaders = activeReaderCount
+        device?.notifyPropertiesChanged([demand: demandState, readerCountProp: readerCountState])
         guard readers == 1 else { return }
-        device.notifyPropertiesChanged([demand: demandState])
         let clock = DispatchSource.makeTimerSource(queue: .main)
         clock.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / 30))
         clock.setEventHandler { [weak self] in self?.send() }
@@ -148,11 +213,13 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     }
     func stop() {
         readers = max(0, readers - 1)
-        guard readers == 0 else { return }
-        timer?.cancel()
-        timer = nil
-        resetInput()
-        device.notifyPropertiesChanged([demand: demandState])
+        if readers == 0 {
+            timer?.cancel()
+            timer = nil
+            resetInput()
+        }
+        lastPublishedReaders = activeReaderCount
+        device?.notifyPropertiesChanged([demand: demandState, readerCountProp: readerCountState])
     }
     func resetInput() {
         generation += 1
@@ -161,6 +228,11 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
     }
     private func send() {
         guard readers > 0 else { return }
+        let currentReaders = activeReaderCount
+        if currentReaders != lastPublishedReaders {
+            lastPublishedReaders = currentReaders
+            device?.notifyPropertiesChanged([readerCountProp: readerCountState])
+        }
         let now = DispatchTime.now().uptimeNanoseconds
         if let writer = sink.stream.streamingClients.first {
             if !receiving {
@@ -181,7 +253,7 @@ final class Camera: NSObject, CMIOExtensionDeviceSource {
         } else if receiving || latest != nil { resetInput() }
         if now &- lastFrame > 200_000_000 { latest = nil }
         let time = CMTime(value: Int64(now), timescale: 1_000_000_000)
-        if let sample = frames.sample(latest, time) {
+        if let sample = frames.sample(latest, formatIndex: activeFormatIndex, time) {
             source.stream.send(sample, discontinuity: [], hostTimeInNanoseconds: now)
         }
     }
