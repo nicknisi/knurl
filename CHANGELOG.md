@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.0](https://github.com/nicknisi/knurl/compare/v0.9.1...v0.10.0) (2027-01-02)
+
+
+### Features
+
+* **camera:** add multi-res pipeline, overlays, UVC controls and built-in fallback ([#22](https://github.com/nicknisi/knurl/issues/22)) ([4a0c9cb](https://github.com/nicknisi/knurl/commit/4a0c9cbb1a0521c25fae416f5904889f5ecbd34d))
+
+
+### Bug Fixes
+
+* **mx4:** add macOS elastic scroll phases and momentum physics ([#23](https://github.com/nicknisi/knurl/issues/23)) ([b8e1d63](https://github.com/nicknisi/knurl/commit/b8e1d63dcd3217e56a85548f84aa3e5d30ded97d))
+
 ## [0.9.1](https://github.com/nicknisi/knurl/compare/v0.9.0...v0.9.1) (2027-01-02)
 
 
