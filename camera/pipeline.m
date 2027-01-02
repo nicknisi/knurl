@@ -12,6 +12,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const size_t kKnMaxFileSize = 32 * 1024 * 1024;
 static const NSUInteger kKnMaxCacheEntries = 32;
@@ -178,6 +179,12 @@ typedef NS_ENUM(NSInteger, KnBgMode) {
     KnBgModeImage,
 };
 
+typedef NS_ENUM(NSInteger, KnFramingMode) {
+    KnFramingModeManual = 0,
+    KnFramingModeFollow,
+    KnFramingModeAuto,
+};
+
 @interface KnOverlayConfig : NSObject
 @property(nonatomic, copy, readonly) NSString *path;
 @property(nonatomic, readonly) double x;
@@ -201,7 +208,9 @@ typedef NS_ENUM(NSInteger, KnBgMode) {
 
 @interface KnPipelineConfig : NSObject
 @property(nonatomic, readonly) BOOL mirror;
+@property(nonatomic, readonly) KnFramingMode framingMode;
 @property(nonatomic, readonly) double zoom;
+@property(nonatomic, readonly) double followZoom;
 @property(nonatomic, readonly) double panX;
 @property(nonatomic, readonly) double panY;
 
@@ -275,7 +284,9 @@ static BOOL kn_parse_hex_color(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b
 - (instancetype)initDefaults {
     if (!(self = [super init])) return nil;
     _mirror = NO;
+    _framingMode = KnFramingModeManual;
     _zoom = 1.0;
+    _followZoom = 1.5;
     _panX = 0.0;
     _panY = 0.0;
     _brightness = 0.0;
@@ -308,9 +319,30 @@ static BOOL kn_parse_hex_color(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b
     if (!cfg) return nil;
 
     cfg->_mirror = kn_json_bool(dict, @"mirror", NO);
-    cfg->_zoom = kn_clamp(kn_json_double(dict, @"zoom", 1.0), 1.0, 4.0);
-    cfg->_panX = kn_clamp(kn_json_double(dict, @"pan_x", 0.0), -1.0, 1.0);
-    cfg->_panY = kn_clamp(kn_json_double(dict, @"pan_y", 0.0), -1.0, 1.0);
+    NSString *fModeStr = kn_json_string(dict, @"framing_mode");
+    double zoomVal = kn_json_double(dict, @"zoom", 1.0);
+    double followZoomVal = kn_json_double(dict, @"follow_zoom", 1.5);
+    double panXVal = kn_json_double(dict, @"pan_x", 0.0);
+    double panYVal = kn_json_double(dict, @"pan_y", 0.0);
+
+    NSDictionary *framing = [dict[@"framing"] isKindOfClass:NSDictionary.class] ? dict[@"framing"] : nil;
+    if (framing) {
+        NSString *subMode = kn_json_string(framing, @"mode");
+        if (subMode) fModeStr = subMode;
+        zoomVal = kn_json_double(framing, @"zoom", zoomVal);
+        followZoomVal = kn_json_double(framing, @"follow_zoom", followZoomVal);
+        panXVal = kn_json_double(framing, @"pan_x", panXVal);
+        panYVal = kn_json_double(framing, @"pan_y", panYVal);
+    }
+
+    if ([fModeStr isEqualToString:@"follow"]) cfg->_framingMode = KnFramingModeFollow;
+    else if ([fModeStr isEqualToString:@"auto"]) cfg->_framingMode = KnFramingModeAuto;
+    else cfg->_framingMode = KnFramingModeManual;
+
+    cfg->_zoom = kn_clamp(zoomVal, 1.0, 4.0);
+    cfg->_followZoom = kn_clamp(followZoomVal, 1.0, 4.0);
+    cfg->_panX = kn_clamp(panXVal, -1.0, 1.0);
+    cfg->_panY = kn_clamp(panYVal, -1.0, 1.0);
 
     NSDictionary *color = [dict[@"color"] isKindOfClass:NSDictionary.class] ? dict[@"color"] : nil;
     if (color) {
@@ -391,17 +423,260 @@ static BOOL kn_parse_hex_color(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b
 @implementation KnImageCacheEntry
 @end
 
+typedef struct {
+    BOOL initialized;
+    BOOL hasLockedFace;
+    double lockedX;
+    double lockedY;
+    double lockedArea;
+    int switchCandidateCount;
+    double switchCandX;
+    double switchCandY;
+    uint64_t lastSeenNs;
+
+    BOOL hasFaceTarget;
+    double targetCenterX;
+    double targetCenterY;
+    double targetFaceW;
+    double targetFaceH;
+
+    double smoothCenterX;
+    double smoothCenterY;
+    double smoothZoom;
+    uint64_t lastRenderNs;
+} KnFaceTracker;
+
+static void kn_face_tracker_reset(KnFaceTracker *t, double initZoom) {
+    memset(t, 0, sizeof(*t));
+    t->initialized = YES;
+    t->targetCenterX = 0.5;
+    t->targetCenterY = 0.5;
+    t->smoothCenterX = 0.5;
+    t->smoothCenterY = 0.5;
+    t->smoothZoom = kn_clamp(initZoom, 1.0, 4.0);
+}
+
+static void kn_face_tracker_ingest(KnFaceTracker *t, NSArray<VNFaceObservation *> *faces, uint64_t nowNs) {
+    enum { kMaxFaces = 16 };
+    double cx[kMaxFaces], cy[kMaxFaces], fw[kMaxFaces], fh[kMaxFaces], score[kMaxFaces];
+    int count = 0;
+
+    for (VNFaceObservation *obs in faces) {
+        CGRect b = obs.boundingBox;
+        if (!isfinite(b.origin.x) || !isfinite(b.origin.y) ||
+            !isfinite(b.size.width) || !isfinite(b.size.height)) continue;
+        if (b.size.width < 0.02 || b.size.height < 0.02) continue;
+
+        double x = kn_clamp((double)b.origin.x + (double)b.size.width * 0.5, 0.0, 1.0);
+        double y = kn_clamp((double)b.origin.y + (double)b.size.height * 0.5, 0.0, 1.0);
+        double w = kn_clamp((double)b.size.width, 0.02, 1.0);
+        double h = kn_clamp((double)b.size.height, 0.02, 1.0);
+        double area = w * h;
+        double centerDist = kn_clamp(hypot(x - 0.5, y - 0.5), 0.0, 1.0);
+        double sc = area * (1.0 - 0.25 * centerDist);
+
+        if (count < kMaxFaces) {
+            cx[count] = x; cy[count] = y; fw[count] = w; fh[count] = h; score[count] = sc;
+            count++;
+        } else {
+            int minIdx = 0;
+            for (int i = 1; i < kMaxFaces; i++) {
+                if (score[i] < score[minIdx]) minIdx = i;
+            }
+            if (sc > score[minIdx]) {
+                cx[minIdx] = x; cy[minIdx] = y; fw[minIdx] = w; fh[minIdx] = h; score[minIdx] = sc;
+            }
+        }
+    }
+
+    if (count == 0) return;
+
+    int bestIdx = 0;
+    for (int i = 1; i < count; i++) {
+        if (score[i] > score[bestIdx]) bestIdx = i;
+    }
+
+    int chosenIdx = bestIdx;
+    if (t->hasLockedFace) {
+        int lockIdx = -1;
+        double lockDist = 0.22;
+        for (int i = 0; i < count; i++) {
+            double d = hypot(cx[i] - t->lockedX, cy[i] - t->lockedY);
+            if (d < lockDist) {
+                lockDist = d;
+                lockIdx = i;
+            }
+        }
+
+        if (lockIdx >= 0) {
+            double lockedBonus = score[lockIdx] * 1.65;
+            if (bestIdx == lockIdx || score[bestIdx] <= lockedBonus) {
+                chosenIdx = lockIdx;
+                t->switchCandidateCount = 0;
+            } else {
+                if (t->switchCandidateCount > 0 &&
+                    hypot(cx[bestIdx] - t->switchCandX, cy[bestIdx] - t->switchCandY) < 0.15) {
+                    t->switchCandidateCount++;
+                } else {
+                    t->switchCandidateCount = 1;
+                }
+                t->switchCandX = cx[bestIdx];
+                t->switchCandY = cy[bestIdx];
+                if (t->switchCandidateCount >= 5) {
+                    chosenIdx = bestIdx;
+                    t->switchCandidateCount = 0;
+                } else {
+                    chosenIdx = lockIdx;
+                }
+            }
+        } else {
+            uint64_t sinceSeen = (nowNs >= t->lastSeenNs) ? (nowNs - t->lastSeenNs) : 0;
+            if (sinceSeen < 400000000ULL && t->switchCandidateCount < 4) {
+                t->switchCandidateCount++;
+                return;
+            }
+            chosenIdx = bestIdx;
+            t->switchCandidateCount = 0;
+        }
+    }
+
+    double rx = cx[chosenIdx];
+    double ry = cy[chosenIdx];
+    double rw = fw[chosenIdx];
+    double rh = fh[chosenIdx];
+
+    t->hasLockedFace = YES;
+    t->lockedX = rx;
+    t->lockedY = ry;
+    t->lockedArea = rw * rh;
+    t->lastSeenNs = nowNs;
+
+    // Continuous deadzone damps micro-jitter without popping when crossing the threshold.
+    static const double kPosDeadzone = 0.015;
+    static const double kSizeDeadzone = 0.012;
+
+    if (!t->hasFaceTarget) {
+        t->hasFaceTarget = YES;
+        t->targetCenterX = rx;
+        t->targetCenterY = ry;
+        t->targetFaceW = rw;
+        t->targetFaceH = rh;
+    } else {
+        double dx = rx - t->targetCenterX;
+        double dy = ry - t->targetCenterY;
+        double dist = hypot(dx, dy);
+        if (dist > kPosDeadzone) {
+            double move = (dist - kPosDeadzone) / dist;
+            t->targetCenterX = kn_clamp(t->targetCenterX + dx * move, 0.0, 1.0);
+            t->targetCenterY = kn_clamp(t->targetCenterY + dy * move, 0.0, 1.0);
+        }
+        double dw = rw - t->targetFaceW;
+        if (fabs(dw) > kSizeDeadzone) {
+            t->targetFaceW = kn_clamp(t->targetFaceW + dw - copysign(kSizeDeadzone, dw), 0.02, 1.0);
+        }
+        double dh = rh - t->targetFaceH;
+        if (fabs(dh) > kSizeDeadzone) {
+            t->targetFaceH = kn_clamp(t->targetFaceH + dh - copysign(kSizeDeadzone, dh), 0.02, 1.0);
+        }
+    }
+}
+
+static void kn_face_tracker_step(KnFaceTracker *t, KnFramingMode mode, double followZoom,
+                                 double srcW, double srcH, double dstW, double dstH,
+                                 uint64_t nowNs, double *outZoom, double *outPanX, double *outPanY) {
+    if (!t->initialized) {
+        kn_face_tracker_reset(t, mode == KnFramingModeFollow ? followZoom : 1.0);
+    }
+
+    double dt = 1.0 / 30.0;
+    if (t->lastRenderNs > 0 && nowNs >= t->lastRenderNs) {
+        dt = kn_clamp((double)(nowNs - t->lastRenderNs) * 1e-9, 0.008, 0.10);
+    }
+    t->lastRenderNs = nowNs;
+
+    static const uint64_t kDropoutHoldNs = 1500000000ULL;
+    BOOL hasSeen = t->hasFaceTarget && t->lastSeenNs > 0;
+    uint64_t absentNs = (hasSeen && nowNs >= t->lastSeenNs) ? (nowNs - t->lastSeenNs) : 0;
+    BOOL timedOut = hasSeen && (absentNs > kDropoutHoldNs);
+
+    double baseScale = MAX(dstW / srcW, dstH / srcH);
+    double desiredX = 0.5;
+    double desiredY = 0.5;
+    double desiredZoom = (mode == KnFramingModeFollow) ? kn_clamp(followZoom, 1.0, 4.0) : 1.0;
+
+    if (hasSeen && !timedOut) {
+        desiredX = t->targetCenterX;
+        desiredY = t->targetCenterY;
+        if (mode == KnFramingModeAuto) {
+            double faceFracH1 = (t->targetFaceH * srcH * baseScale) / dstH;
+            double faceFracW1 = (t->targetFaceW * srcW * baseScale) / dstW;
+            double byH = (faceFracH1 > 1e-4) ? (0.28 / faceFracH1) : 1.0;
+            double byW = (faceFracW1 > 1e-4) ? (0.45 / faceFracW1) : 4.0;
+            desiredZoom = kn_clamp(MIN(byH, byW), 1.0, 2.8);
+        }
+    }
+
+    double tauPos = timedOut ? 0.85 : 0.22;
+    double alphaPos = 1.0 - exp(-dt / tauPos);
+    t->smoothCenterX += (desiredX - t->smoothCenterX) * alphaPos;
+    t->smoothCenterY += (desiredY - t->smoothCenterY) * alphaPos;
+
+    double effZoom;
+    if (mode == KnFramingModeFollow) {
+        effZoom = kn_clamp(followZoom, 1.0, 4.0);
+        t->smoothZoom = effZoom;
+    } else {
+        double tauZoom = timedOut ? 0.90 : 0.32;
+        double alphaZoom = 1.0 - exp(-dt / tauZoom);
+        t->smoothZoom += (desiredZoom - t->smoothZoom) * alphaZoom;
+        effZoom = kn_clamp(t->smoothZoom, 1.0, 4.0);
+    }
+
+    double totalScale = baseScale * effZoom;
+    double scaledW = srcW * totalScale;
+    double scaledH = srcH * totalScale;
+    double slackX = MAX(0.0, scaledW - dstW);
+    double slackY = MAX(0.0, scaledH - dstH);
+
+    double effPanX = (slackX > 1e-3)
+        ? kn_clamp(((t->smoothCenterX - 0.5) * scaledW) / (slackX * 0.5), -1.0, 1.0)
+        : 0.0;
+    double effPanY = (slackY > 1e-3)
+        ? kn_clamp(((0.5 - t->smoothCenterY) * scaledH) / (slackY * 0.5), -1.0, 1.0)
+        : 0.0;
+
+    *outZoom = effZoom;
+    *outPanX = effPanX;
+    *outPanY = effPanY;
+}
+
 @interface KnPipelineImpl : NSObject {
     os_unfair_lock _configLock;
     KnPipelineConfig *_config;
 
     CIContext *_ciContext;
 
-    dispatch_queue_t _visionQueue;
-    atomic_bool _visionBusy;
+    dispatch_queue_t _segQueue;
+    atomic_bool _segBusy;
     atomic_bool _destroyed;
     os_unfair_lock _maskLock;
+    uint64_t _segEpoch;
     CVPixelBufferRef _latestMask;
+    uint64_t _segRuns;
+    double _lastSegMs;
+    double _maxSegMs;
+
+    dispatch_queue_t _faceQueue;
+    atomic_bool _faceBusy;
+    os_unfair_lock _faceLock;
+    uint64_t _faceEpoch;
+    KnFaceTracker _tracker;
+    uint64_t _faceRuns;
+    double _lastFaceMs;
+    double _maxFaceMs;
+    double _lastEffZoom;
+    double _lastEffPanX;
+    double _lastEffPanY;
 
     os_unfair_lock _cacheLock;
     NSMutableDictionary<NSString *, KnLutCacheEntry *> *_lutCache;
@@ -409,6 +684,7 @@ static BOOL kn_parse_hex_color(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b
 }
 - (BOOL)configureWithJSON:(const char *)jsonUTF8;
 - (BOOL)renderFrom:(CVPixelBufferRef)src to:(CVPixelBufferRef)dst;
+- (void)readStats:(KnPipelineStats *)outStats;
 - (void)shutdown;
 @end
 
@@ -426,7 +702,8 @@ static NSDate *kn_file_mtime_if_valid(NSString *expandedPath) {
     return mtime ? mtime : [NSDate distantPast];
 }
 
-static CIImage *kn_apply_geometry(CIImage *img, CGFloat dstW, CGFloat dstH, KnPipelineConfig *cfg) {
+static CIImage *kn_apply_geometry(CIImage *img, CGFloat dstW, CGFloat dstH,
+                                  double zoomVal, double panXVal, double panYVal, BOOL mirror) {
     if (!img) return nil;
     CGRect ext = img.extent;
     if (CGRectIsEmpty(ext) || CGRectIsInfinite(ext)) return nil;
@@ -438,7 +715,7 @@ static CIImage *kn_apply_geometry(CIImage *img, CGFloat dstW, CGFloat dstH, KnPi
     CGFloat srcH = ext.size.height;
     if (srcW <= 0.0 || srcH <= 0.0) return nil;
 
-    CGFloat zoom = (CGFloat)kn_clamp(cfg.zoom, 1.0, 4.0);
+    CGFloat zoom = (CGFloat)kn_clamp(zoomVal, 1.0, 4.0);
     CGFloat baseScale = MAX(dstW / srcW, dstH / srcH);
     CGFloat totalScale = baseScale * zoom;
 
@@ -447,21 +724,21 @@ static CIImage *kn_apply_geometry(CIImage *img, CGFloat dstW, CGFloat dstH, KnPi
     CGFloat slackX = MAX(0.0, scaledW - dstW);
     CGFloat slackY = MAX(0.0, scaledH - dstH);
 
-    CGFloat panX = (CGFloat)kn_clamp(cfg.panX, -1.0, 1.0);
-    CGFloat panY = (CGFloat)kn_clamp(cfg.panY, -1.0, 1.0);
+    CGFloat panX = (CGFloat)kn_clamp(panXVal, -1.0, 1.0);
+    CGFloat panY = (CGFloat)kn_clamp(panYVal, -1.0, 1.0);
 
-    CGFloat tx = -slackX * 0.5 - panX * (slackX * 0.5);
-    CGFloat ty = -slackY * 0.5 + panY * (slackY * 0.5);
+    CGFloat tx = (CGFloat)kn_clamp((double)(-slackX * 0.5 - panX * (slackX * 0.5)), -(double)slackX, 0.0);
+    CGFloat ty = (CGFloat)kn_clamp((double)(-slackY * 0.5 + panY * (slackY * 0.5)), -(double)slackY, 0.0);
 
     CGAffineTransform xform = CGAffineTransformMakeTranslation(tx, ty);
     xform = CGAffineTransformScale(xform, totalScale, totalScale);
 
     CGRect dstRect = CGRectMake(0.0, 0.0, dstW, dstH);
-    img = [[img imageByApplyingTransform:xform] imageByCroppingToRect:dstRect];
+    img = [[[img imageByClampingToExtent] imageByApplyingTransform:xform] imageByCroppingToRect:dstRect];
 
-    if (cfg.mirror) {
+    if (mirror) {
         CGAffineTransform flip = CGAffineTransformMake(-1.0, 0.0, 0.0, 1.0, dstW, 0.0);
-        img = [[img imageByApplyingTransform:flip] imageByCroppingToRect:dstRect];
+        img = [[[img imageByClampingToExtent] imageByApplyingTransform:flip] imageByCroppingToRect:dstRect];
     }
     return img;
 }
@@ -575,14 +852,25 @@ static CIImage *kn_decode_raster_base(NSData *data) {
     if (!(self = [super init])) return nil;
     _configLock = OS_UNFAIR_LOCK_INIT;
     _maskLock = OS_UNFAIR_LOCK_INIT;
+    _faceLock = OS_UNFAIR_LOCK_INIT;
     _cacheLock = OS_UNFAIR_LOCK_INIT;
     _config = [KnPipelineConfig defaultConfig];
     _ciContext = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
     if (!_ciContext) return nil;
-    _visionQueue = dispatch_queue_create("knurl.vision", DISPATCH_QUEUE_SERIAL);
-    atomic_init(&_visionBusy, false);
+    dispatch_queue_attr_t qosAttr =
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+    _segQueue = dispatch_queue_create("knurl.vision.seg", qosAttr);
+    _faceQueue = dispatch_queue_create("knurl.vision.face", qosAttr);
+    atomic_init(&_segBusy, false);
+    atomic_init(&_faceBusy, false);
     atomic_init(&_destroyed, false);
     _latestMask = NULL;
+    _segEpoch = 0;
+    _faceEpoch = 0;
+    kn_face_tracker_reset(&_tracker, 1.0);
+    _lastEffZoom = 1.0;
+    _lastEffPanX = 0.0;
+    _lastEffPanY = 0.0;
     _lutCache = [NSMutableDictionary dictionary];
     _imageCache = [NSMutableDictionary dictionary];
     return self;
@@ -590,8 +878,11 @@ static CIImage *kn_decode_raster_base(NSData *data) {
 
 - (void)shutdown {
     atomic_store(&_destroyed, true);
-    if (_visionQueue) {
-        dispatch_sync(_visionQueue, ^{});
+    if (_segQueue) {
+        dispatch_sync(_segQueue, ^{});
+    }
+    if (_faceQueue) {
+        dispatch_sync(_faceQueue, ^{});
     }
     os_unfair_lock_lock(&_maskLock);
     CVPixelBufferRef mask = _latestMask;
@@ -617,15 +908,29 @@ static CIImage *kn_decode_raster_base(NSData *data) {
         if (!next) return NO;
 
         os_unfair_lock_lock(&_configLock);
+        KnFramingMode prevMode = _config ? _config.framingMode : KnFramingModeManual;
         _config = next;
         os_unfair_lock_unlock(&_configLock);
 
         if (next.bgMode == KnBgModeNone) {
             os_unfair_lock_lock(&_maskLock);
+            _segEpoch++;
             CVPixelBufferRef oldMask = _latestMask;
             _latestMask = NULL;
             os_unfair_lock_unlock(&_maskLock);
             if (oldMask) CVPixelBufferRelease(oldMask);
+        }
+
+        if (next.framingMode == KnFramingModeManual) {
+            os_unfair_lock_lock(&_faceLock);
+            _faceEpoch++;
+            kn_face_tracker_reset(&_tracker, next.zoom);
+            os_unfair_lock_unlock(&_faceLock);
+        } else if (prevMode == KnFramingModeManual) {
+            os_unfair_lock_lock(&_faceLock);
+            _faceEpoch++;
+            kn_face_tracker_reset(&_tracker, next.framingMode == KnFramingModeFollow ? next.followZoom : 1.0);
+            os_unfair_lock_unlock(&_faceLock);
         }
         return YES;
     }
@@ -712,33 +1017,97 @@ static CIImage *kn_decode_raster_base(NSData *data) {
 
 - (void)enqueueSegmentationForBuffer:(CVPixelBufferRef)src {
     bool expected = false;
-    if (!atomic_compare_exchange_strong(&_visionBusy, &expected, true)) return;
+    if (!atomic_compare_exchange_strong(&_segBusy, &expected, true)) return;
+    os_unfair_lock_lock(&_maskLock);
+    uint64_t epoch = _segEpoch;
+    os_unfair_lock_unlock(&_maskLock);
     CVPixelBufferRetain(src);
-    dispatch_async(_visionQueue, ^{
+    dispatch_async(_segQueue, ^{
         @autoreleasepool {
             if (!atomic_load(&self->_destroyed)) {
+                uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 VNGeneratePersonSegmentationRequest *req = [VNGeneratePersonSegmentationRequest new];
                 req.qualityLevel = VNGeneratePersonSegmentationRequestQualityLevelBalanced;
                 req.outputPixelFormat = kCVPixelFormatType_OneComponent8;
                 VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:src options:@{}];
                 NSError *err = nil;
-                if ([handler performRequests:@[req] error:&err]) {
+                BOOL ok = [handler performRequests:@[req] error:&err];
+                uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                double ms = (double)(t1 - t0) * 1e-6;
+                CVPixelBufferRef newMask = NULL;
+                if (ok) {
                     VNPixelBufferObservation *obs = req.results.firstObject;
-                    CVPixelBufferRef newMask = obs.pixelBuffer;
-                    if (newMask) {
-                        CVPixelBufferRetain(newMask);
-                        os_unfair_lock_lock(&self->_maskLock);
-                        CVPixelBufferRef oldMask = self->_latestMask;
-                        self->_latestMask = newMask;
-                        os_unfair_lock_unlock(&self->_maskLock);
-                        if (oldMask) CVPixelBufferRelease(oldMask);
-                    }
+                    newMask = obs.pixelBuffer;
+                    if (newMask) CVPixelBufferRetain(newMask);
                 }
+                CVPixelBufferRef oldMask = NULL;
+                os_unfair_lock_lock(&self->_maskLock);
+                self->_segRuns++;
+                self->_lastSegMs = ms;
+                if (ms > self->_maxSegMs) self->_maxSegMs = ms;
+                if (newMask && epoch == self->_segEpoch && !atomic_load(&self->_destroyed)) {
+                    oldMask = self->_latestMask;
+                    self->_latestMask = newMask;
+                    newMask = NULL;
+                }
+                os_unfair_lock_unlock(&self->_maskLock);
+                if (oldMask) CVPixelBufferRelease(oldMask);
+                if (newMask) CVPixelBufferRelease(newMask);
             }
             CVPixelBufferRelease(src);
-            atomic_store(&self->_visionBusy, false);
+            atomic_store(&self->_segBusy, false);
         }
     });
+}
+
+- (void)enqueueFaceDetectionForBuffer:(CVPixelBufferRef)src {
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&_faceBusy, &expected, true)) return;
+    os_unfair_lock_lock(&_faceLock);
+    uint64_t epoch = _faceEpoch;
+    os_unfair_lock_unlock(&_faceLock);
+    CVPixelBufferRetain(src);
+    dispatch_async(_faceQueue, ^{
+        @autoreleasepool {
+            if (!atomic_load(&self->_destroyed)) {
+                uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                VNDetectFaceRectanglesRequest *req = [VNDetectFaceRectanglesRequest new];
+                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:src options:@{}];
+                NSError *err = nil;
+                BOOL ok = [handler performRequests:@[req] error:&err];
+                uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                double ms = (double)(t1 - t0) * 1e-6;
+                os_unfair_lock_lock(&self->_faceLock);
+                self->_faceRuns++;
+                self->_lastFaceMs = ms;
+                if (ms > self->_maxFaceMs) self->_maxFaceMs = ms;
+                if (ok && epoch == self->_faceEpoch && !atomic_load(&self->_destroyed)) {
+                    kn_face_tracker_ingest(&self->_tracker, req.results ?: @[], t1);
+                }
+                os_unfair_lock_unlock(&self->_faceLock);
+            }
+            CVPixelBufferRelease(src);
+            atomic_store(&self->_faceBusy, false);
+        }
+    });
+}
+
+- (void)readStats:(KnPipelineStats *)outStats {
+    if (!outStats) return;
+    memset(outStats, 0, sizeof(*outStats));
+    os_unfair_lock_lock(&_maskLock);
+    outStats->seg_runs = _segRuns;
+    outStats->last_seg_ms = _lastSegMs;
+    outStats->max_seg_ms = _maxSegMs;
+    os_unfair_lock_unlock(&_maskLock);
+    os_unfair_lock_lock(&_faceLock);
+    outStats->face_runs = _faceRuns;
+    outStats->last_face_ms = _lastFaceMs;
+    outStats->max_face_ms = _maxFaceMs;
+    outStats->eff_zoom = _lastEffZoom;
+    outStats->eff_pan_x = _lastEffPanX;
+    outStats->eff_pan_y = _lastEffPanY;
+    os_unfair_lock_unlock(&_faceLock);
 }
 
 - (BOOL)renderFrom:(CVPixelBufferRef)src to:(CVPixelBufferRef)dst {
@@ -757,12 +1126,40 @@ static CIImage *kn_decode_raster_base(NSData *data) {
         CGFloat fH = (CGFloat)dstH;
         CGRect dstRect = CGRectMake(0.0, 0.0, fW, fH);
 
-        // Stage 1: Geometry
         CIImage *srcImage = [CIImage imageWithCVPixelBuffer:src];
-        CIImage *canvas = kn_apply_geometry(srcImage, fW, fH, cfg);
+        CGRect srcExt = srcImage.extent;
+        if (CGRectIsEmpty(srcExt) || srcExt.size.width <= 0.0 || srcExt.size.height <= 0.0) return NO;
+
+        // Compute one effective (zoom, panX, panY) tuple per frame for both Stage 1 and Stage 2.
+        double effZoom = cfg.zoom;
+        double effPanX = cfg.mirror ? -cfg.panX : cfg.panX;
+        double effPanY = cfg.panY;
+
+        if (cfg.framingMode != KnFramingModeManual) {
+            [self enqueueFaceDetectionForBuffer:src];
+            uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            os_unfair_lock_lock(&_faceLock);
+            kn_face_tracker_step(&_tracker, cfg.framingMode, cfg.followZoom,
+                                 (double)srcExt.size.width, (double)srcExt.size.height,
+                                 (double)fW, (double)fH, nowNs,
+                                 &effZoom, &effPanX, &effPanY);
+            _lastEffZoom = effZoom;
+            _lastEffPanX = effPanX;
+            _lastEffPanY = effPanY;
+            os_unfair_lock_unlock(&_faceLock);
+        } else {
+            os_unfair_lock_lock(&_faceLock);
+            _lastEffZoom = effZoom;
+            _lastEffPanX = effPanX;
+            _lastEffPanY = effPanY;
+            os_unfair_lock_unlock(&_faceLock);
+        }
+
+        // Stage 1: Geometry
+        CIImage *canvas = kn_apply_geometry(srcImage, fW, fH, effZoom, effPanX, effPanY, cfg.mirror);
         if (!canvas) return NO;
 
-        // Stage 2: Background
+        // Stage 2: Background (uses exact same effective zoom, pan, and mirror as Stage 1)
         if (cfg.bgMode != KnBgModeNone) {
             [self enqueueSegmentationForBuffer:src];
 
@@ -776,19 +1173,19 @@ static CIImage *kn_decode_raster_base(NSData *data) {
                 CVPixelBufferRelease(maskBuf);
                 // Vision's balanced matte is 4:3 covering the full src frame; stretch it
                 // to srcImage's dimensions before applying aspect-fill crop, zoom, pan, and mirror.
-                CGRect srcExt = srcImage.extent;
                 CGRect mExt = maskImg.extent;
-                if (mExt.size.width > 0.0 && mExt.size.height > 0.0 &&
-                    srcExt.size.width > 0.0 && srcExt.size.height > 0.0) {
+                if (mExt.size.width > 0.0 && mExt.size.height > 0.0) {
                     if (mExt.origin.x != 0.0 || mExt.origin.y != 0.0) {
                         maskImg = [maskImg imageByApplyingTransform:
                                    CGAffineTransformMakeTranslation(-mExt.origin.x, -mExt.origin.y)];
                     }
-                    maskImg = [maskImg imageByApplyingTransform:
-                               CGAffineTransformMakeScale(srcExt.size.width / mExt.size.width,
-                                                          srcExt.size.height / mExt.size.height)];
+                    maskImg = [[[maskImg imageByClampingToExtent]
+                                imageByApplyingTransform:
+                                CGAffineTransformMakeScale(srcExt.size.width / mExt.size.width,
+                                                           srcExt.size.height / mExt.size.height)]
+                               imageByCroppingToRect:CGRectMake(0.0, 0.0, srcExt.size.width, srcExt.size.height)];
                 }
-                maskImg = kn_apply_geometry(maskImg, fW, fH, cfg);
+                maskImg = kn_apply_geometry(maskImg, fW, fH, effZoom, effPanX, effPanY, cfg.mirror);
 
                 CIImage *bgImage = nil;
                 if (cfg.bgMode == KnBgModeBlur) {
@@ -959,4 +1356,11 @@ bool kn_pipeline_render(KnPipeline *pipe, CVPixelBufferRef src, CVPixelBufferRef
     if (!pipe || !src || !dst) return false;
     KnPipelineImpl *impl = (__bridge KnPipelineImpl *)(void *)pipe;
     return [impl renderFrom:src to:dst] ? true : false;
+}
+
+bool kn_pipeline_stats(KnPipeline *pipe, KnPipelineStats *out) {
+    if (!pipe || !out) return false;
+    KnPipelineImpl *impl = (__bridge KnPipelineImpl *)(void *)pipe;
+    [impl readStats:out];
+    return true;
 }

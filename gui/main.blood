@@ -112,8 +112,11 @@ priv enum Msg {
     CamAddScene
     CamDropScene { name: str }
     CamSceneCamera { id: str }
-    CamSceneZoom { value: f64 }
-    CamScenePan { axis: u8, value: f64 }
+    CamFramingMode { mode: str }
+    CamFramingZoom { value: f64 }
+    CamFramingFollowZoom { value: f64 }
+    CamFramingPan { axis: u8, value: f64 }
+    CamFramingInherit
     CamMirror { value: str }
     CamColor { field: str, value: Option<f64> }
     CamUvcBool { field: str, value: Option<bool> }
@@ -500,6 +503,32 @@ priv fn sync_ov_selection(mut s: Editor) {
     }
 }
 
+priv fn framing_is_neutral(fr: FramingConfig) -> bool {
+    fr.mode == "manual" && fr.zoom.is_none() && fr.follow_zoom.is_none() &&
+        fr.pan_x.is_none() && fr.pan_y.is_none()
+}
+
+priv fn scene_has_framing(cfg: CameraConfig, name: str) -> bool {
+    if name.is_empty() { return false }
+    let .Some(sc) = cfg.scenes.get_view(name) else { return false }
+    sc.framing.is_some() || sc.zoom.is_some() || sc.pan_x.is_some() || sc.pan_y.is_some()
+}
+
+priv fn update_active_framing(mut cfg: CameraConfig, fr: FramingConfig) {
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.zoom = .None
+            sc.pan_x = .None
+            sc.pan_y = .None
+            sc.framing = if framing_is_neutral(fr) && cfg.framing.is_none() { .None } else { .Some(fr.clone()) }
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return
+        }
+    }
+    cfg.framing = if framing_is_neutral(fr) { .None } else { .Some(fr.clone()) }
+}
+
 priv fn overlay_label_from_path(path: str, existing: Map<str, OverlayConfig>) -> str {
     let parts = path.split("/")
     let file = parts[parts.len() - 1]
@@ -672,26 +701,83 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             save_camera(mut s, next)
             return
         }
-        .CamSceneZoom { value } => {
+        .CamFramingMode { mode } => {
+            if mode != "manual" && mode != "follow" && mode != "auto" { return }
             s.cam_drag_key = ""
             let next = s.cfg.camera.clone()
-            if next.active_scene.is_empty() { return }
-            let .Some(sc_view) = next.scenes.get_view(next.active_scene) else { return }
-            let sc = sc_view.to_owned()
-            sc.zoom = if value <= 1.01 { .None } else { .Some(value) }
-            if sc.zoom.is_none() { sc.pan_x = .None; sc.pan_y = .None }
-            next.scenes.insert(next.active_scene.clone(), sc)
+            let cur = camera_active_framing(next)
+            if cur.mode == mode && (next.active_scene.is_empty() || scene_has_framing(next, next.active_scene)) {
+                return
+            }
+            let fz: Option<f64> = if mode == "follow" && cur.follow_zoom.is_none() { .Some(1.5) } else { cur.follow_zoom }
+            update_active_framing(mut next, FramingConfig {
+                mode: move mode,
+                zoom: cur.zoom,
+                follow_zoom: fz,
+                pan_x: cur.pan_x,
+                pan_y: cur.pan_y,
+            })
             save_camera(mut s, next)
             return
         }
-        .CamScenePan { axis, value } => {
+        .CamFramingZoom { value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_framing(next)
+            let z: Option<f64> = if value <= 1.01 { .None } else { .Some(value) }
+            let px: Option<f64> = if z.is_none() { .None } else { cur.pan_x }
+            let py: Option<f64> = if z.is_none() { .None } else { cur.pan_y }
+            update_active_framing(mut next, FramingConfig {
+                mode: "manual",
+                zoom: z,
+                follow_zoom: cur.follow_zoom,
+                pan_x: px,
+                pan_y: py,
+            })
+            save_camera(mut s, next)
+            return
+        }
+        .CamFramingFollowZoom { value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_framing(next)
+            update_active_framing(mut next, FramingConfig {
+                mode: "follow",
+                zoom: cur.zoom,
+                follow_zoom: .Some(value),
+                pan_x: cur.pan_x,
+                pan_y: cur.pan_y,
+            })
+            save_camera(mut s, next)
+            return
+        }
+        .CamFramingPan { axis, value } => {
+            s.cam_drag_key = ""
+            let next = s.cfg.camera.clone()
+            let cur = camera_active_framing(next)
+            let clean: Option<f64> = if value > -0.01 && value < 0.01 { .None } else { .Some(value) }
+            let px = if axis == 0u8 { clean } else { cur.pan_x }
+            let py = if axis == 1u8 { clean } else { cur.pan_y }
+            update_active_framing(mut next, FramingConfig {
+                mode: "manual",
+                zoom: cur.zoom,
+                follow_zoom: cur.follow_zoom,
+                pan_x: px,
+                pan_y: py,
+            })
+            save_camera(mut s, next)
+            return
+        }
+        .CamFramingInherit => {
             s.cam_drag_key = ""
             let next = s.cfg.camera.clone()
             if next.active_scene.is_empty() { return }
             let .Some(sc_view) = next.scenes.get_view(next.active_scene) else { return }
             let sc = sc_view.to_owned()
-            let clean: Option<f64> = if value > -0.01 && value < 0.01 { .None } else { .Some(value) }
-            if axis == 0u8 { sc.pan_x = clean } else { sc.pan_y = clean }
+            sc.framing = .None
+            sc.zoom = .None
+            sc.pan_x = .None
+            sc.pan_y = .None
             next.scenes.insert(next.active_scene.clone(), sc)
             save_camera(mut s, next)
             return

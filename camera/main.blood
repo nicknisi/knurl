@@ -28,7 +28,9 @@ priv struct ResolvedOverlay {
 @derive(std.Json)
 priv struct ResolvedPipeline {
     mirror: bool = false
+    framing_mode: str = "manual"
     zoom: f64 = 1.0
+    follow_zoom: f64 = 1.5
     pan_x: f64 = 0.0
     pan_y: f64 = 0.0
     @std.Json(omit_empty) color: Option<ColorConfig> = .None
@@ -138,16 +140,12 @@ priv fn resolve_config(cfg: CameraConfig, cam_id: str, cam_name: str, is_builtin
     let mirror = if cam_settings is .Some(cs) { cs.mirror ?? false } else { false }
     let color: Option<ColorConfig> = if cam_settings is .Some(cs) { cs.color.clone() } else { .None }
     let uvc: Option<UvcConfig> = if cam_settings is .Some(cs) { cs.uvc.clone() } else { .None }
-    let zoom: f64 = 1.0
-    let pan_x: f64 = 0.0
-    let pan_y: f64 = 0.0
-    if !cfg.active_scene.is_empty() {
-        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
-            zoom = sc.zoom ?? 1.0
-            pan_x = sc.pan_x ?? 0.0
-            pan_y = sc.pan_y ?? 0.0
-        }
-    }
+    let fr = camera_active_framing(cfg)
+    let framing_mode = fr.mode.clone()
+    let zoom = fr.zoom ?? 1.0
+    let follow_zoom = fr.follow_zoom ?? 1.5
+    let pan_x = fr.pan_x ?? 0.0
+    let pan_y = fr.pan_y ?? 0.0
     let overlays = Vec.new<ResolvedOverlay>()
     for name in camera_active_overlays(cfg) {
         if cfg.overlays.get_view(name) is .Some(ov) {
@@ -162,7 +160,7 @@ priv fn resolve_config(cfg: CameraConfig, cam_id: str, cam_name: str, is_builtin
         active_scene: cfg.active_scene.clone(),
         uvc,
         pipeline: ResolvedPipeline {
-            mirror, zoom, pan_x, pan_y, color,
+            mirror, framing_mode, zoom, follow_zoom, pan_x, pan_y, color,
             lut: camera_active_lut(cfg),
             background: camera_active_background(cfg),
             overlays,
@@ -364,4 +362,58 @@ test "resolve_config inherits builtin profile and orders overlays from active sc
     assert r.pipeline.overlays.len() == 2
     assert r.pipeline.overlays[0].path == "~/logo.svg"
     assert r.pipeline.overlays[1].path == "~/lower.png"
+}
+
+test "resolve_config resolves Default vs per-scene framing and keeps UVC zoom separate" {
+    let cameras = Map.new<str, CameraSettings>()
+    cameras.insert("usb:desk", CameraSettings { uvc: .Some(UvcConfig { zoom: .Some(180) }) })
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("inherit", SceneConfig {})
+    scenes.insert("follow_sc", SceneConfig {
+        framing: .Some(FramingConfig { mode: "follow", zoom: .Some(1.25), follow_zoom: .Some(2.1), pan_x: .Some(0.3), pan_y: .Some(-0.2) }),
+    })
+    scenes.insert("manual_sc", SceneConfig {
+        framing: .Some(FramingConfig { mode: "manual" }),
+    })
+    scenes.insert("legacy_sc", SceneConfig { zoom: .Some(1.75), pan_x: .Some(-0.4), pan_y: .Some(0.5) })
+
+    // Control legacy config without framing fields resolves to neutral 1.0x unpanned manual framing.
+    let legacy = CameraConfig { cameras: cameras.clone() }
+    let r_leg = resolve_config(legacy, "usb:desk", "Desk", false)
+    assert r_leg.pipeline.framing_mode == "manual" && r_leg.pipeline.zoom == 1.0
+    assert r_leg.pipeline.pan_x == 0.0 && r_leg.pipeline.pan_y == 0.0
+    assert (r_leg.uvc.clone() ?? UvcConfig {}).zoom == .Some(180)
+
+    // Default auto framing works on both built-in and USB sources.
+    let cfg = CameraConfig {
+        framing: .Some(FramingConfig { mode: "auto", zoom: .Some(1.4), pan_x: .Some(0.1), pan_y: .Some(-0.1) }),
+        cameras,
+        scenes,
+    }
+    let r_builtin = resolve_config(cfg, "mac:facetime", "FaceTime HD", true)
+    let r_usb = resolve_config(cfg, "usb:desk", "Desk", false)
+    assert r_builtin.pipeline.framing_mode == "auto" && r_usb.pipeline.framing_mode == "auto"
+    assert (r_usb.uvc.clone() ?? UvcConfig {}).zoom == .Some(180)
+
+    // Scene without framing override inherits Default framing.
+    cfg.active_scene = "inherit"
+    let r_inh = resolve_config(cfg, "usb:desk", "Desk", false)
+    assert r_inh.pipeline.framing_mode == "auto" && r_inh.pipeline.zoom == 1.4
+
+    // Scene with fixed-zoom follow overrides Default and carries follow_zoom + preserved manual zoom/pan.
+    cfg.active_scene = "follow_sc"
+    let r_fol = resolve_config(cfg, "usb:desk", "Desk", false)
+    assert r_fol.pipeline.framing_mode == "follow" && r_fol.pipeline.follow_zoom == 2.1
+    assert r_fol.pipeline.zoom == 1.25 && r_fol.pipeline.pan_x == 0.3 && r_fol.pipeline.pan_y == -0.2
+
+    // Scene with explicit neutral manual framing overrides Default auto.
+    cfg.active_scene = "manual_sc"
+    let r_man = resolve_config(cfg, "usb:desk", "Desk", false)
+    assert r_man.pipeline.framing_mode == "manual" && r_man.pipeline.zoom == 1.0 && r_man.pipeline.pan_x == 0.0
+
+    // Legacy scene zoom/pan still resolves cleanly.
+    cfg.active_scene = "legacy_sc"
+    let r_old = resolve_config(cfg, "usb:desk", "Desk", false)
+    assert r_old.pipeline.framing_mode == "manual" && r_old.pipeline.zoom == 1.75
+    assert r_old.pipeline.pan_x == -0.4 && r_old.pipeline.pan_y == 0.5
 }

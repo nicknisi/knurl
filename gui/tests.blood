@@ -635,7 +635,7 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         update(mut s, .CamAddScene)
         assert start(path).cfg.camera.active_scene == "main"
         update(mut s, .CamSceneCamera { id: "usb:2e1a:4c03:01" })
-        update(mut s, .CamSceneZoom { value: 1.5 })
+        update(mut s, .CamFramingZoom { value: 1.5 })
         update(mut s, .CamNewOvName { value: "logo" })
         update(mut s, .CamNewOvPath { value: "~/.config/knurl/overlays/logo.svg" })
         update(mut s, .CamAddOverlay)
@@ -910,5 +910,165 @@ test "overlay canvas drag-to-move, 4-corner resize, snap, cancel, and live IPC w
         assert s.dirty
         assert start(path).cfg.devices[0].profiles[0].rows.len() == 1
         assert (lookup_binding(s.cfg.devices[0].profiles[0], "enter") ?? "") == "mod+k"
+    }
+}
+
+test "framing controls render and save on Default and scenes, drag sends preview_patch without disk writes, and auto-save preserves AU05/MX4 drafts" {
+    provide { std.sys.MemFs } {
+        // 1. Control legacy config without framing fields opens cleanly and resolves to neutral 1.0x manual.
+        let legacy_path = "/legacy-cam.json"
+        std.sys.write_text(legacy_path, r#"{"au05":{"keys":{"voice":"fn"}},"mx4":{"keys":{"back":"mod+leftbracket"}},"camera":{"enabled":true,"sources":[{"id":"usb:1234:5678","name":"Desk"}],"cameras":{"usb:1234:5678":{"uvc":{"zoom":140}}}}}"#)?
+        let leg = start(legacy_path)
+        assert !leg.locked && problem(leg.cfg) == ""
+        let leg_fr = camera_active_framing(leg.cfg.camera)
+        assert leg_fr.mode == "manual" && leg_fr.zoom.is_none() && leg_fr.pan_x.is_none() && leg_fr.pan_y.is_none()
+
+        // 2. Create unfinished AU05 and MX4 drafts (without clicking Save).
+        let s = start(legacy_path)
+        update(mut s, .Select { device: 0 })
+        update(mut s, .SetControlAction { input: "enter", action: "mod+k" })
+        update(mut s, .Select { device: 1 })
+        update(mut s, .AddApp)
+        update(mut s, .Rename { value: "com.example.Draft" })
+        update(mut s, .SetControlAction { input: "forward", action: "none" })
+        assert s.dirty
+
+        // 3. Render Framing controls on Default view and test live slider dragging + IPC without writing disk until release.
+        update(mut s, .ShowCameras)
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+        let fr_card = ui.key("knurl").child("main").child("body").child("cam-inspector").child("sc-frame-sec").child("card")
+        assert w.slab.shown.find(fr_card.child("fr-mode")).is_some()
+        assert w.slab.shown.find(fr_card.child("fr-zoom")).is_some()
+        assert w.slab.shown.find(fr_card.child("fr-fzoom")).is_none()
+        assert w.slab.shown.find(fr_card.child("fr-panx")).is_none()
+
+        let before_drag = std.sys.Fs.read_text(legacy_path)?
+        let z_track = rect_of(w, fr_card.child("fr-zoom").child("slider").child("action"))
+        let z_mid_x = z_track.x + z_track.w * 0.5
+        let z_y = z_track.y + z_track.h * 0.5
+
+        // Drag Default Digital zoom: emits preview_patch IPC, does NOT write disk.
+        w.input_with(mut s, .Down { x: z_mid_x, y: z_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: z_mid_x + 20.0, y: z_y }, draw, test_cam_on_msg)
+        let last_drag_ipc = last_ipc_line()
+        assert last_drag_ipc.contains("\"cmd\":\"preview_patch\"") && last_drag_ipc.contains("\"framing_mode\":\"manual\"") && last_drag_ipc.contains("\"zoom\":")
+        assert !s.cam_ipc_saved && std.sys.Fs.read_text(legacy_path)? == before_drag
+
+        // Cancel drag: emits clear_preview IPC and still does NOT write disk.
+        w.input_with(mut s, .Cancel, draw, test_cam_on_msg)
+        assert last_ipc_line().contains("\"cmd\":\"clear_preview\"")
+        assert s.cam_drag_key == "" && std.sys.Fs.read_text(legacy_path)? == before_drag
+
+        // Drag again and release: commits Default zoom to disk and emits reload IPC.
+        w.input_with(mut s, .Down { x: z_mid_x, y: z_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: z_mid_x, y: z_y }, draw, test_cam_on_msg)
+        assert std.sys.Fs.read_text(legacy_path)? == before_drag
+        w.input_with(mut s, .Up { x: z_mid_x, y: z_y }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.cam_ipc_saved && last_ipc_line().contains("\"cmd\":\"reload\"")
+        assert (start(legacy_path).cfg.camera.framing.clone() ?? FramingConfig {}).zoom is .Some(dz) && dz > 2.0
+
+        // Pan sliders now appear on Default view when zoomed > 1.01; set pan_x and pan_y.
+        assert w.slab.shown.find(fr_card.child("fr-panx")).is_some()
+        assert w.slab.shown.find(fr_card.child("fr-pany")).is_some()
+        update(mut s, .CamFramingPan { axis: 0u8, value: 0.35 })
+        update(mut s, .CamFramingPan { axis: 1u8, value: -0.2 })
+
+        // Switch Default view to Follow mode: Follow zoom slider replaces manual zoom/pan.
+        let opt_follow = rect_of(w, fr_card.child("fr-mode").child("opt-1"))
+        w.input_with(mut s, .Down { x: opt_follow.x + opt_follow.w * 0.5, y: opt_follow.y + opt_follow.h * 0.5 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: opt_follow.x + opt_follow.w * 0.5, y: opt_follow.y + opt_follow.h * 0.5 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(fr_card.child("fr-fzoom")).is_some()
+        assert w.slab.shown.find(fr_card.child("fr-zoom")).is_none()
+        assert w.slab.shown.find(fr_card.child("fr-panx")).is_none()
+
+        // Drag Follow zoom slider: sends follow_zoom preview_patch without disk write until Up.
+        let before_fz = std.sys.Fs.read_text(legacy_path)?
+        let fz_track = rect_of(w, fr_card.child("fr-fzoom").child("slider").child("action"))
+        let fz_x = fz_track.x + fz_track.w * 0.6
+        let fz_y = fz_track.y + fz_track.h * 0.5
+        w.input_with(mut s, .Down { x: fz_x, y: fz_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: fz_x + 12.0, y: fz_y }, draw, test_cam_on_msg)
+        let fz_ipc = last_ipc_line()
+        assert fz_ipc.contains("\"cmd\":\"preview_patch\"") && fz_ipc.contains("\"framing_mode\":\"follow\"") && fz_ipc.contains("\"follow_zoom\":")
+        assert std.sys.Fs.read_text(legacy_path)? == before_fz
+        w.input_with(mut s, .Up { x: fz_x + 12.0, y: fz_y }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert (start(legacy_path).cfg.camera.framing.clone() ?? FramingConfig {}).follow_zoom is .Some(fz_saved) && fz_saved > 2.0
+
+        // Switch Default to Auto mode: neither manual nor follow sliders appear.
+        let opt_auto = rect_of(w, fr_card.child("fr-mode").child("opt-2"))
+        w.input_with(mut s, .Down { x: opt_auto.x + opt_auto.w * 0.5, y: opt_auto.y + opt_auto.h * 0.5 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: opt_auto.x + opt_auto.w * 0.5, y: opt_auto.y + opt_auto.h * 0.5 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(fr_card.child("fr-zoom")).is_none()
+        assert w.slab.shown.find(fr_card.child("fr-fzoom")).is_none()
+        assert w.slab.shown.find(fr_card.child("fr-panx")).is_none()
+        assert camera_active_framing(start(legacy_path).cfg.camera).mode == "auto"
+
+        // Turning face-following off on Default immediately restores manual zoom and pan.
+        update(mut s, .CamFramingMode { mode: "manual" })
+        let restored = camera_active_framing(start(legacy_path).cfg.camera)
+        assert restored.mode == "manual" && restored.zoom is .Some(rz) && rz > 2.0
+        assert restored.pan_x == .Some(0.35) && restored.pan_y == .Some(-0.2)
+
+        // 4. Create named scenes and verify Default vs per-scene fallback, override, and independence.
+        update(mut s, .CamFramingMode { mode: "auto" })
+        update(mut s, .CamNewSceneInput { value: "talk" })
+        update(mut s, .CamAddScene)
+        // New scene has no override yet -> inherits Default ("auto").
+        assert camera_active_framing(start(legacy_path).cfg.camera).mode == "auto"
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(fr_card.child("fr-mode")).is_some()
+        assert w.slab.shown.find(fr_card.child("fr-scope")).is_none()
+
+        // Override named scene "talk" to manual 1.5x panned without affecting Default ("auto").
+        update(mut s, .CamFramingMode { mode: "manual" })
+        update(mut s, .CamFramingZoom { value: 1.5 })
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(fr_card.child("fr-panx")).is_some()
+
+        // Drag Pan left/right on named scene "talk": sends pan_x preview_patch without disk write until release.
+        let before_pan = std.sys.Fs.read_text(legacy_path)?
+        let px_track = rect_of(w, fr_card.child("fr-panx").child("slider").child("action"))
+        let px_x = px_track.x + px_track.w * 0.3
+        let px_y = px_track.y + px_track.h * 0.5
+        w.input_with(mut s, .Down { x: px_x, y: px_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: px_x - 10.0, y: px_y }, draw, test_cam_on_msg)
+        let pan_ipc = last_ipc_line()
+        assert pan_ipc.contains("\"cmd\":\"preview_patch\"") && pan_ipc.contains("\"framing_mode\":\"manual\"") && pan_ipc.contains("\"pan_x\":")
+        assert std.sys.Fs.read_text(legacy_path)? == before_pan
+        w.input_with(mut s, .Up { x: px_x - 10.0, y: px_y }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+        let disk_sc = start(legacy_path).cfg.camera
+        assert (disk_sc.framing.clone() ?? FramingConfig {}).mode == "auto"
+        let talk_fr = camera_active_framing(disk_sc)
+        assert talk_fr.mode == "manual" && talk_fr.zoom == .Some(1.5) && talk_fr.pan_x is .Some(tpx) && tpx < 0.0
+
+        // Clicking Use Default restores fallback to Default ("auto").
+        let inh_btn = rect_of(w, fr_card.child("fr-scope").child("fr-inherit"))
+        w.input_with(mut s, .Down { x: inh_btn.x + inh_btn.w * 0.5, y: inh_btn.y + inh_btn.h * 0.5 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: inh_btn.x + inh_btn.w * 0.5, y: inh_btn.y + inh_btn.h * 0.5 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert camera_active_framing(start(legacy_path).cfg.camera).mode == "auto"
+        assert w.slab.shown.find(fr_card.child("fr-scope")).is_none()
+
+        // 5. Verify hardware UVC zoom stayed completely untouched and unfinished AU05/MX4 drafts
+        // were never published to disk while remaining intact in memory.
+        let disk_final = start(legacy_path).cfg
+        assert (get_cam_settings(disk_final.camera, "usb:1234:5678").uvc.clone() ?? UvcConfig {}).zoom == .Some(140)
+        assert disk_final.devices[0].profiles[0].rows.len() == 1 && disk_final.devices[0].profiles[0].rows[0].input == "voice"
+        assert disk_final.devices[1].profiles.len() == 1 && disk_final.devices[1].profiles[0].rows.len() == 1
+        assert s.dirty
+        assert (lookup_binding(s.cfg.devices[0].profiles[0], "enter") ?? "") == "mod+k"
+        assert s.cfg.devices[1].profiles.len() == 2 && s.cfg.devices[1].profiles[1].name == "com.example.Draft"
     }
 }

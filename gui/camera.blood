@@ -61,12 +61,17 @@ priv fn cam_ipc_drag_payload(s: Editor, key: str, value: f64) -> str {
     } else if key.starts_with("color:") {
         let field = key[6..].clone()
         return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"color\":{${std.json.encode(field)}:$value}}}\n"
-    } else if key == "scene:zoom" {
-        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"zoom\":$value}}\n"
-    } else if key == "scene:pan_x" {
-        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_x\":$value}}\n"
-    } else if key == "scene:pan_y" {
-        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_y\":$value}}\n"
+    } else if key == "framing:zoom" {
+        if value <= 1.01 {
+            return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"framing_mode\":\"manual\",\"zoom\":1.0,\"pan_x\":0.0,\"pan_y\":0.0}}\n"
+        }
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"framing_mode\":\"manual\",\"zoom\":$value}}\n"
+    } else if key == "framing:follow_zoom" {
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"framing_mode\":\"follow\",\"follow_zoom\":$value}}\n"
+    } else if key == "framing:pan_x" {
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"framing_mode\":\"manual\",\"pan_x\":$value}}\n"
+    } else if key == "framing:pan_y" {
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"framing_mode\":\"manual\",\"pan_y\":$value}}\n"
     } else if key == "bg:strength" {
         let bg = camera_active_background(s.cfg.camera)
         return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"background\":{\"mode\":${std.json.encode(bg.mode)},\"strength\":$value}}}\n"
@@ -547,7 +552,7 @@ priv fn insp_slider(
                 if reset_msg is .Some(rm) { icon_ghost(mut v, "reset", "Reset ${meta.label}", "arrow.counterclockwise", rm.clone()) }
             }
         }
-        slider(mut v, "slider", meta.label, shown.to_f32(), ui.kit.SliderSpec { min, max, step, width: 304.0 }, Track { warm, active },
+        slider(mut v, "slider", meta.label, shown.to_f32(), ui.kit.SliderSpec { min, max, step, width: 304.0 }, Track { warm, active, camera: true },
             { next: f32 => Msg.CamDrag { key: dk.clone(), value: next.to_f64() } },
             { next: f32 => commit_fn(next.to_f64()) })
     }
@@ -899,26 +904,53 @@ priv fn scene_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
         }
     }
 
-    // 4. Framing (Zoom / Pan on named scenes)
-    if has_scene {
-        if cam.scenes.get_view(cam.active_scene) is .Some(sc) {
-            insp_section(mut v, "sc-frame-sec", "Framing") { mut v =>
-                let z = sc.zoom
-                insp_slider(s, mut v, CamSliderMeta { key: "sc-zoom", drag: "scene:zoom", label: "Digital zoom", hint: "" },
-                    z, 1.0, 1.0, 4.0, 0.05, false,
-                    { x => "${std.f64.round(x * 100.0).to_i64()}%" },
-                    { x => Msg.CamSceneZoom { value: x } }, .Some(.CamSceneZoom { value: 1.0 }))
-                if z is .Some(zv) && zv > 1.01 {
-                    insp_slider(s, mut v, CamSliderMeta { key: "sc-panx", drag: "scene:pan_x", label: "Pan left / right", hint: "" },
-                        sc.pan_x, 0.0, -1.0, 1.0, 0.05, false,
-                        { x => "${std.f64.round(x * 100.0).to_i64()}%" },
-                        { x => Msg.CamScenePan { axis: 0u8, value: x } }, .Some(.CamScenePan { axis: 0u8, value: 0.0 }))
-                    insp_slider(s, mut v, CamSliderMeta { key: "sc-pany", drag: "scene:pan_y", label: "Pan up / down", hint: "" },
-                        sc.pan_y, 0.0, -1.0, 1.0, 0.05, false,
-                        { x => "${std.f64.round(x * 100.0).to_i64()}%" },
-                        { x => Msg.CamScenePan { axis: 1u8, value: x } }, .Some(.CamScenePan { axis: 1u8, value: 0.0 }))
+    // 4. Framing (Manual / Fixed-Zoom Face Follow / Auto-Zoom Face Follow on Default and named scenes)
+    let fr = camera_active_framing(cam)
+    let fr_modes = ["manual", "follow", "auto"]
+    let fr_idx: Option<u64> = if fr.mode == "follow" { .Some(1) } else if fr.mode == "auto" { .Some(2) } else { .Some(0) }
+    let has_scene_fr = has_scene && scene_has_framing(cam, cam.active_scene)
+    insp_section(mut v, "sc-frame-sec", "Framing") { mut v =>
+        segments(mut v, "fr-mode", .Fill, ["Manual", "Follow", "Auto"], fr_idx) { i =>
+            Msg.CamFramingMode { mode: fr_modes[i].clone() }
+        }
+        if has_scene {
+            if has_scene_fr {
+                v.row("fr-scope", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                    v.label_styled("Custom for '${cam.active_scene}'", v.style(faint()))
+                    v.space()
+                    ghost(mut v, "fr-inherit", "Use Default", .CamFramingInherit)
                 }
+            } else if cam.framing.is_some() {
+                v.label_styled("Inheriting Default framing", v.style(faint()))
             }
+        }
+        if fr.mode == "manual" {
+            let cur_z: f64 = if s.cam_drag_key == "framing:zoom" { s.cam_drag_val } else { fr.zoom ?? 1.0 }
+            insp_slider(s, mut v, CamSliderMeta { key: "fr-zoom", drag: "framing:zoom", label: "Digital zoom", hint: "" },
+                fr.zoom, 1.0, 1.0, 4.0, 0.05, false,
+                { x => "${std.f64.round(x * 100.0).to_i64()}%" },
+                { x => Msg.CamFramingZoom { value: x } }, .Some(.CamFramingZoom { value: 1.0 }))
+            if cur_z > 1.01 || fr.pan_x.is_some() || fr.pan_y.is_some() {
+                insp_slider(s, mut v, CamSliderMeta { key: "fr-panx", drag: "framing:pan_x", label: "Pan left / right", hint: "" },
+                    fr.pan_x, 0.0, -1.0, 1.0, 0.05, false,
+                    { x => "${std.f64.round(x * 100.0).to_i64()}%" },
+                    { x => Msg.CamFramingPan { axis: 0u8, value: x } }, .Some(.CamFramingPan { axis: 0u8, value: 0.0 }))
+                insp_slider(s, mut v, CamSliderMeta { key: "fr-pany", drag: "framing:pan_y", label: "Pan up / down", hint: "" },
+                    fr.pan_y, 0.0, -1.0, 1.0, 0.05, false,
+                    { x => "${std.f64.round(x * 100.0).to_i64()}%" },
+                    { x => Msg.CamFramingPan { axis: 1u8, value: x } }, .Some(.CamFramingPan { axis: 1u8, value: 0.0 }))
+            }
+        } else if fr.mode == "follow" {
+            let cur_fz: f64 = if s.cam_drag_key == "framing:follow_zoom" { s.cam_drag_val } else { fr.follow_zoom ?? 1.5 }
+            insp_slider(s, mut v, CamSliderMeta { key: "fr-fzoom", drag: "framing:follow_zoom", label: "Follow zoom", hint: "" },
+                fr.follow_zoom, 1.5, 1.0, 4.0, 0.05, false,
+                { x => "${std.f64.round(x * 100.0).to_i64()}%" },
+                { x => Msg.CamFramingFollowZoom { value: x } }, .Some(.CamFramingFollowZoom { value: 1.5 }))
+            let hint = if cur_fz <= 1.01 { "Zoom above 100% for horizontal face tracking." }
+                else { "Smoothly follows your face at this zoom level." }
+            v.text("fr-hint", hint, v.style(faint()))
+        } else {
+            v.text("fr-hint", "Automatically follows your face and adjusts zoom as you move.", v.style(faint()))
         }
     }
 
