@@ -5,6 +5,7 @@
 #import <CoreMediaIO/CoreMediaIO.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -379,5 +380,46 @@ int32_t kn_gui_pick_file(const uint8_t *kind, size_t kn, uint8_t *out, size_t ca
         memcpy(out, utf8.bytes, utf8.length);
         out[utf8.length] = 0;
         return (int32_t)utf8.length;
+    }
+}
+
+// Probe intrinsic pixel/point dimensions for an overlay image without decoding full raster pixels.
+// Matches camera/pipeline.m's tilde expansion, 32 MB limit, SVG NSImage sizing, and CGImageSource dimensions.
+bool kn_gui_preview_image_size(const uint8_t *path, size_t n, uint32_t *wh_out, size_t wh_len) {
+    @autoreleasepool {
+        if (!path || !n || !wh_out || wh_len < 2) return false;
+        NSString *raw = [[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding];
+        if (!raw.length) return false;
+        NSString *expanded = [raw stringByExpandingTildeInPath];
+        NSDictionary<NSFileAttributeKey, id> *attrs =
+            [NSFileManager.defaultManager attributesOfItemAtPath:expanded error:nil];
+        if (!attrs || ![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) return false;
+        unsigned long long fsize = [attrs[NSFileSize] unsignedLongLongValue];
+        if (fsize == 0 || fsize > 32ULL * 1024ULL * 1024ULL) return false;
+
+        if ([[expanded.pathExtension lowercaseString] isEqualToString:@"svg"]) {
+            NSData *data = [NSData dataWithContentsOfFile:expanded];
+            if (!data.length) return false;
+            NSImage *img = [[NSImage alloc] initWithData:data];
+            if (!img) return false;
+            NSSize sz = img.size;
+            if (sz.width <= 0.0 || sz.height <= 0.0) return false;
+            wh_out[0] = (uint32_t)MAX(1.0, round(sz.width));
+            wh_out[1] = (uint32_t)MAX(1.0, round(sz.height));
+            return true;
+        }
+
+        NSURL *url = [NSURL fileURLWithPath:expanded];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (!src) return false;
+        NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+        CFRelease(src);
+        if (!props) return false;
+        double w = [props[(id)kCGImagePropertyPixelWidth] doubleValue];
+        double h = [props[(id)kCGImagePropertyPixelHeight] doubleValue];
+        if (w <= 0.0 || h <= 0.0) return false;
+        wh_out[0] = (uint32_t)MAX(1.0, round(w));
+        wh_out[1] = (uint32_t)MAX(1.0, round(h));
+        return true;
     }
 }

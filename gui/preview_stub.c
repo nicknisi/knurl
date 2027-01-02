@@ -18,3 +18,8 @@ int32_t kn_gui_pick_file(const uint8_t *kind, size_t kn, uint8_t *out, size_t ca
     (void)kind; (void)kn; (void)out; (void)cap;
     return -1;
 }
+bool kn_gui_preview_image_size(const uint8_t *path, size_t n, uint32_t *wh_out, size_t wh_len) {
+    (void)path; (void)n;
+    if (wh_out && wh_len >= 2) { wh_out[0] = 0; wh_out[1] = 0; }
+    return false;
+}

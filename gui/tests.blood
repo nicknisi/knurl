@@ -700,3 +700,215 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         }
     }
 }
+
+priv fn test_cam_on_msg(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs } {
+    let payload = apply_camera_ipc_msg(mut s, move msg)
+    if !payload.is_empty() {
+        let prev = std.sys.Fs.read_text("/__ipc.log") ?? ""
+        let _ = try std.sys.write_text("/__ipc.log", "$prev$payload")
+    }
+    cmds
+}
+
+priv fn last_ipc_line() -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text("/__ipc.log") ?? ""
+    let last = ""
+    for line in raw.lines() {
+        if !line.is_empty() { last = line.clone() }
+    }
+    last
+}
+
+test "overlay auto-placement picks full-frame for 16:9 and centered scale for logos" {
+    let full = default_overlay_config("~/frame.png", .Some(1920.0 / 1080.0))
+    assert full.scale.is_none() && full.x.is_none() && full.y.is_none()
+
+    let sq = default_overlay_config("~/logo.png", .Some(1.0))
+    assert sq.scale == .Some(0.18)
+    assert sq.x is .Some(sx) && std.f64.abs(sx - 0.41) < 0.01
+    assert sq.y is .Some(sy) && std.f64.abs(sy - 0.34) < 0.01
+
+    let wide = default_overlay_config("~/wordmark.svg", .Some(3.0))
+    assert wide.scale == .Some(0.28)
+    assert wide.x is .Some(wx) && std.f64.abs(wx - 0.36) < 0.01
+
+    let tall = default_overlay_config("~/badge.png", .Some(0.5))
+    assert tall.scale == .Some(0.09)
+    assert tall.y is .Some(ty) && std.f64.abs(ty - 0.34) < 0.01
+}
+
+test "overlay canvas drag-to-move, 4-corner resize, snap, cancel, and live IPC work directly on the preview" {
+    provide { std.sys.MemFs } {
+        let path = "/ov-canvas.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}},"camera":{"enabled":true,"fallback_builtin":true}}"#)?
+        let s = start(path)
+
+        // Keep an unsaved AU05 binding draft to verify canvas overlay saves never publish it.
+        update(mut s, .Select { device: 0 })
+        update(mut s, .SetControlAction { input: "enter", action: "mod+k" })
+        assert s.dirty
+
+        update(mut s, .ShowCameras)
+        s.cam_preview_live = true
+
+        // Add a square logo (aspect 1.0) -> auto-placed centered and auto-selected.
+        s.cam_ov_aspects.insert("~/logo.png", 1.0)
+        update(mut s, .CamAddOverlayFile { path: "~/logo.png" })
+        assert s.cam_ov_selected == "logo"
+        let init_ov = start(path).cfg.camera.overlays.get_view("logo")
+        assert init_ov is .Some(o0) && o0.scale == .Some(0.18)
+
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+        let frame_id = ui.key("knurl").child("main").child("body").child("page").child("cam-stage").child("video-card").child("frame")
+        let hit_rect = rect_of(w, frame_id.child("ov-hit"))
+        let pw = hit_rect.w
+        let ph = hit_rect.h
+        assert pw > 200.0 && ph > 100.0
+
+        // Locate initial logo box center in window coords.
+        let boxes0 = overlay_preview_boxes(s, pw, ph)
+        assert boxes0.len() == 1
+        let b0 = boxes0[0]
+        let cx = hit_rect.x + b0.x + b0.w * 0.5
+        let cy = hit_rect.y + b0.y + b0.h * 0.5
+
+        // 1. Drag body to move: emits preview_patch IPC without touching disk; Cancel reverts via clear_preview.
+        let before_disk = std.sys.Fs.read_text(path)?
+        w.input_with(mut s, .Down { x: cx, y: cy }, draw, test_cam_on_msg)
+        assert s.cam_ov_drag.is_some()
+        w.input_with(mut s, .Move { x: cx + 70.0, y: cy + 30.0 }, draw, test_cam_on_msg)
+        let move_ipc = last_ipc_line()
+        assert move_ipc.contains("\"cmd\":\"preview_patch\"") && move_ipc.contains("\"overlays\":[")
+        assert std.sys.Fs.read_text(path)? == before_disk
+
+        w.input_with(mut s, .Cancel, draw, test_cam_on_msg)
+        assert last_ipc_line().contains("\"cmd\":\"clear_preview\"")
+        assert s.cam_ov_drag.is_none()
+        assert std.sys.Fs.read_text(path)? == before_disk
+
+        // 2. Drag body and release: commits new (x, y) to disk and emits reload IPC.
+        w.input_with(mut s, .Down { x: cx, y: cy }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: cx + 70.0, y: cy + 30.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: cx + 70.0, y: cy + 30.0 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert last_ipc_line().contains("\"cmd\":\"reload\"")
+        let after_move = start(path).cfg.camera.overlays.lookup("logo")
+        let .Some(om) = after_move else { assert false; return }
+        assert om.scale == .Some(0.18)
+        assert (om.x ?? 0.0) > 0.41 + 0.08 && (om.y ?? 0.0) > 0.34 + 0.05
+
+        // 3. Drag bottom-right corner outward: grows scale while pinning top-left (x, y).
+        let b1 = overlay_preview_boxes(s, pw, ph)[0]
+        let br_x = hit_rect.x + b1.x + b1.w
+        let br_y = hit_rect.y + b1.y + b1.h
+        let x_before_br = om.x ?? 0.0
+        let y_before_br = om.y ?? 0.0
+        w.input_with(mut s, .Down { x: br_x, y: br_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: br_x + 40.0, y: br_y + 40.0 }, draw, test_cam_on_msg)
+        assert last_ipc_line().contains("\"cmd\":\"preview_patch\"")
+        w.input_with(mut s, .Up { x: br_x + 40.0, y: br_y + 40.0 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let after_br = start(path).cfg.camera.overlays.lookup("logo")
+        let .Some(obr) = after_br else { assert false; return }
+        assert (obr.scale ?? 0.0) > 0.22
+        assert std.f64.abs((obr.x ?? 0.0) - x_before_br) < 0.002
+        assert std.f64.abs((obr.y ?? 0.0) - y_before_br) < 0.002
+
+        // 4. Drag top-left corner inward: shrinks scale while pinning bottom-right corner.
+        let b2 = overlay_preview_boxes(s, pw, ph)[0]
+        let right_before = (b2.x + b2.w).to_f64()
+        let bottom_before = (b2.y + b2.h).to_f64()
+        let tl_x = hit_rect.x + b2.x
+        let tl_y = hit_rect.y + b2.y
+        w.input_with(mut s, .Down { x: tl_x, y: tl_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: tl_x + 25.0, y: tl_y + 25.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: tl_x + 25.0, y: tl_y + 25.0 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let b3 = overlay_preview_boxes(s, pw, ph)[0]
+        assert b3.w < b2.w - 15.0
+        assert std.f64.abs((b3.x + b3.w).to_f64() - right_before) < 2.0
+        assert std.f64.abs((b3.y + b3.h).to_f64() - bottom_before) < 2.0
+
+        // 5. Drag top-right and bottom-left corners: verify opposite anchors stay pinned.
+        let tr_x = hit_rect.x + b3.x + b3.w
+        let tr_y = hit_rect.y + b3.y
+        let left_b3 = b3.x.to_f64()
+        let bot_b3 = (b3.y + b3.h).to_f64()
+        w.input_with(mut s, .Down { x: tr_x, y: tr_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: tr_x + 20.0, y: tr_y - 20.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: tr_x + 20.0, y: tr_y - 20.0 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let b4 = overlay_preview_boxes(s, pw, ph)[0]
+        assert b4.w > b3.w + 10.0
+        assert std.f64.abs(b4.x.to_f64() - left_b3) < 2.0
+        assert std.f64.abs((b4.y + b4.h).to_f64() - bot_b3) < 2.0
+
+        let bl_x = hit_rect.x + b4.x
+        let bl_y = hit_rect.y + b4.y + b4.h
+        let right_b4 = (b4.x + b4.w).to_f64()
+        let top_b4 = b4.y.to_f64()
+        w.input_with(mut s, .Down { x: bl_x, y: bl_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: bl_x + 15.0, y: bl_y - 15.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: bl_x + 15.0, y: bl_y - 15.0 }, draw, test_cam_on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let b5 = overlay_preview_boxes(s, pw, ph)[0]
+        assert b5.w < b4.w - 8.0
+        assert std.f64.abs((b5.x + b5.w).to_f64() - right_b4) < 2.0
+        assert std.f64.abs(b5.y.to_f64() - top_b4) < 2.0
+
+        // 6. Clicking empty preview space deselects; clicking the inspector row re-selects it.
+        w.input_with(mut s, .Down { x: hit_rect.x + 4.0, y: hit_rect.y + 4.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: hit_rect.x + 4.0, y: hit_rect.y + 4.0 }, draw, test_cam_on_msg)
+        assert s.cam_ov_selected == ""
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let ov_card = ui.key("knurl").child("main").child("body").child("cam-inspector").child("sc-ov-sec").child("card")
+        let pick_btn = rect_of(w, ov_card.child("ov-hd-logo").child("ov-pick-logo").child("action"))
+        assert pick_btn.w > 20.0 && pick_btn.h >= 24.0
+        w.input_with(mut s, .Down { x: pick_btn.x + pick_btn.w * 0.5, y: pick_btn.y + pick_btn.h * 0.5 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: pick_btn.x + pick_btn.w * 0.5, y: pick_btn.y + pick_btn.h * 0.5 }, draw, test_cam_on_msg)
+        assert s.cam_ov_selected == "logo"
+
+        // 6b. Pointer capture keeps delivering Move/Up even when dragging past preview bounds, and snaps to center.
+        let b_snap = overlay_preview_boxes(s, pw, ph)[0]
+        let scx = hit_rect.x + b_snap.x + b_snap.w * 0.5
+        let scy = hit_rect.y + b_snap.y + b_snap.h * 0.5
+        let mid_x = hit_rect.x + pw * 0.5
+        let mid_y = hit_rect.y + ph * 0.5
+        w.input_with(mut s, .Down { x: scx, y: scy }, draw, test_cam_on_msg)
+        // Drag near center (within 2pt) -> snaps to exact center and activates center guides.
+        w.input_with(mut s, .Move { x: mid_x + 2.0, y: mid_y - 2.0 }, draw, test_cam_on_msg)
+        assert s.cam_ov_drag is .Some(sd) && sd.snap_cx && sd.snap_cy
+        // Drag past right edge of preview -> pointer capture still routes Move and Up cleanly.
+        w.input_with(mut s, .Move { x: hit_rect.x + pw + 80.0, y: mid_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: hit_rect.x + pw + 80.0, y: mid_y }, draw, test_cam_on_msg)
+        assert s.cam_ov_drag.is_none()
+        let clamped_ov = start(path).cfg.camera.overlays.lookup("logo")
+        assert clamped_ov is .Some(co) && (co.x ?? 0.0) > 0.7 && (co.x ?? 2.0) < 1.0
+
+        // 7. Adding a 16:9 overlay starts full-frame; dragging its bottom-right corner shrinks it seamlessly.
+        s.cam_ov_aspects.insert("~/frame.png", 16.0 / 9.0)
+        update(mut s, .CamAddOverlayFile { path: "~/frame.png" })
+        assert s.cam_ov_selected == "frame"
+        let full_ov = start(path).cfg.camera.overlays.get_view("frame")
+        assert full_ov is .Some(fo) && fo.scale.is_none()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let fbr_x = hit_rect.x + pw - OV_HANDLE_INSET
+        let fbr_y = hit_rect.y + ph - OV_HANDLE_INSET
+        w.input_with(mut s, .Down { x: fbr_x, y: fbr_y }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Move { x: fbr_x - 80.0, y: fbr_y - 45.0 }, draw, test_cam_on_msg)
+        w.input_with(mut s, .Up { x: fbr_x - 80.0, y: fbr_y - 45.0 }, draw, test_cam_on_msg)
+        let shrunk_ov = start(path).cfg.camera.overlays.lookup("frame")
+        let .Some(so) = shrunk_ov else { assert false; return }
+        assert so.scale is .Some(ss) && ss < 0.92 && ss > 0.5
+        assert std.f64.abs(so.x ?? 1.0) < 0.005 && std.f64.abs(so.y ?? 1.0) < 0.005
+
+        // 8. Unfinished AU05 draft stayed untouched in memory and never hit disk.
+        assert s.dirty
+        assert start(path).cfg.devices[0].profiles[0].rows.len() == 1
+        assert (lookup_binding(s.cfg.devices[0].profiles[0], "enter") ?? "") == "mod+k"
+    }
+}

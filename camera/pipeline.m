@@ -385,6 +385,7 @@ static BOOL kn_parse_hex_color(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b
 @interface KnImageCacheEntry : NSObject
 @property(nonatomic, strong) NSDate *mtime;
 @property(nonatomic, strong) CIImage *image;
+@property(nonatomic) int svgMaxDim;
 @end
 
 @implementation KnImageCacheEntry
@@ -487,65 +488,8 @@ static CIImage *kn_aspect_fill_crop(CIImage *img, CGFloat dstW, CGFloat dstH) {
     return [[img imageByApplyingTransform:t] imageByCroppingToRect:CGRectMake(0.0, 0.0, dstW, dstH)];
 }
 
-static CIImage *kn_rasterize_svg(NSData *data, int targetW, int targetH, BOOL aspectFill) {
-    NSImage *nsImg = [[NSImage alloc] initWithData:data];
-    if (!nsImg) return nil;
-    NSSize sz = nsImg.size;
-    if (sz.width <= 0.0 || sz.height <= 0.0) return nil;
-
-    size_t pxW = (size_t)MAX(1, targetW);
-    size_t pxH = (targetH > 0)
-        ? (size_t)targetH
-        : (size_t)MAX(1.0, round((double)pxW * ((double)sz.height / (double)sz.width)));
-
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    if (!cs) return nil;
-    CGContextRef cgCtx = CGBitmapContextCreate(NULL, pxW, pxH, 8, pxW * 4, cs,
-                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGColorSpaceRelease(cs);
-    if (!cgCtx) return nil;
-
-    CGRect canvasRect = CGRectMake(0.0, 0.0, (CGFloat)pxW, (CGFloat)pxH);
-    CGContextClearRect(cgCtx, canvasRect);
-
-    CGRect drawRect = canvasRect;
-    if (targetH > 0 && aspectFill) {
-        CGFloat scale = MAX((CGFloat)pxW / sz.width, (CGFloat)pxH / sz.height);
-        CGFloat dw = sz.width * scale;
-        CGFloat dh = sz.height * scale;
-        drawRect = CGRectMake(((CGFloat)pxW - dw) * 0.5, ((CGFloat)pxH - dh) * 0.5, dw, dh);
-    }
-
-    NSGraphicsContext *gctx = [NSGraphicsContext graphicsContextWithCGContext:cgCtx flipped:NO];
-    [NSGraphicsContext saveGraphicsState];
-    [NSGraphicsContext setCurrentContext:gctx];
-    gctx.imageInterpolation = NSImageInterpolationHigh;
-    [nsImg drawInRect:drawRect
-             fromRect:NSZeroRect
-            operation:NSCompositingOperationSourceOver
-             fraction:1.0];
-    [NSGraphicsContext restoreGraphicsState];
-
-    CGImageRef cgImg = CGBitmapContextCreateImage(cgCtx);
-    CGContextRelease(cgCtx);
-    if (!cgImg) return nil;
-
-    CIImage *ci = [CIImage imageWithCGImage:cgImg];
-    CGImageRelease(cgImg);
-    return ci;
-}
-
-static CIImage *kn_load_raster_image(NSData *data, int targetW, int targetH, BOOL aspectFill) {
-    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-    if (!src) return nil;
-    CGImageRef cgImg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-    CFRelease(src);
-    if (!cgImg) return nil;
-
-    CIImage *ci = [CIImage imageWithCGImage:cgImg];
-    CGImageRelease(cgImg);
+static CIImage *kn_fit_image(CIImage *ci, int targetW, int targetH, BOOL aspectFill) {
     if (!ci) return nil;
-
     CGRect ext = ci.extent;
     if (CGRectIsEmpty(ext) || ext.size.width <= 0.0 || ext.size.height <= 0.0) return nil;
     if (ext.origin.x != 0.0 || ext.origin.y != 0.0) {
@@ -564,6 +508,65 @@ static CIImage *kn_load_raster_image(NSData *data, int targetW, int targetH, BOO
     CGFloat sy = dstH / ext.size.height;
     ci = [ci imageByApplyingTransform:CGAffineTransformMakeScale(sx, sy)];
     return [ci imageByCroppingToRect:CGRectMake(0.0, 0.0, dstW, dstH)];
+}
+
+static CIImage *kn_rasterize_svg_base(NSData *data, int maxDim) {
+    NSImage *nsImg = [[NSImage alloc] initWithData:data];
+    if (!nsImg) return nil;
+    NSSize sz = nsImg.size;
+    if (sz.width <= 0.0 || sz.height <= 0.0) return nil;
+
+    CGFloat cap = (CGFloat)MAX(1, MIN(3840, maxDim));
+    CGFloat scale = (sz.width >= sz.height) ? (cap / sz.width) : (cap / sz.height);
+    size_t pxW = (size_t)MAX(1.0, round(sz.width * scale));
+    size_t pxH = (size_t)MAX(1.0, round(sz.height * scale));
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) return nil;
+    CGContextRef cgCtx = CGBitmapContextCreate(NULL, pxW, pxH, 8, pxW * 4, cs,
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!cgCtx) return nil;
+
+    CGRect canvasRect = CGRectMake(0.0, 0.0, (CGFloat)pxW, (CGFloat)pxH);
+    CGContextClearRect(cgCtx, canvasRect);
+
+    NSGraphicsContext *gctx = [NSGraphicsContext graphicsContextWithCGContext:cgCtx flipped:NO];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:gctx];
+    gctx.imageInterpolation = NSImageInterpolationHigh;
+    [nsImg drawInRect:canvasRect
+             fromRect:NSZeroRect
+            operation:NSCompositingOperationSourceOver
+             fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    CGImageRef cgImg = CGBitmapContextCreateImage(cgCtx);
+    CGContextRelease(cgCtx);
+    if (!cgImg) return nil;
+
+    CIImage *ci = [CIImage imageWithCGImage:cgImg];
+    CGImageRelease(cgImg);
+    return ci;
+}
+
+static CIImage *kn_decode_raster_base(NSData *data) {
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!src) return nil;
+    CGImageRef cgImg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    if (!cgImg) return nil;
+
+    CIImage *ci = [CIImage imageWithCGImage:cgImg];
+    CGImageRelease(cgImg);
+    if (!ci) return nil;
+
+    CGRect ext = ci.extent;
+    if (CGRectIsEmpty(ext) || ext.size.width <= 0.0 || ext.size.height <= 0.0) return nil;
+    if (ext.origin.x != 0.0 || ext.origin.y != 0.0) {
+        ci = [ci imageByApplyingTransform:CGAffineTransformMakeTranslation(-ext.origin.x, -ext.origin.y)];
+    }
+    return ci;
 }
 
 @implementation KnPipelineImpl
@@ -676,35 +679,35 @@ static CIImage *kn_load_raster_image(NSData *data, int targetW, int targetH, BOO
     NSDate *mtime = kn_file_mtime_if_valid(expanded);
     if (!mtime) return nil;
 
-    NSString *key = [NSString stringWithFormat:@"%@\t%d\t%d\t%d",
-                     expanded, targetW, targetH, aspectFill ? 1 : 0];
+    BOOL isSVG = [[expanded.pathExtension lowercaseString] isEqualToString:@"svg"];
+    int wantSvgDim = MIN(3840, MAX(1920, MAX(targetW, targetH)));
 
     os_unfair_lock_lock(&_cacheLock);
-    KnImageCacheEntry *cached = _imageCache[key];
+    KnImageCacheEntry *cached = _imageCache[expanded];
     os_unfair_lock_unlock(&_cacheLock);
-    if (cached && [cached.mtime isEqualToDate:mtime]) {
-        return cached.image;
+    if (cached && [cached.mtime isEqualToDate:mtime] && (!isSVG || cached.svgMaxDim >= wantSvgDim)) {
+        return kn_fit_image(cached.image, targetW, targetH, aspectFill);
     }
 
     NSData *fileData = [NSData dataWithContentsOfFile:expanded];
     if (!fileData || fileData.length == 0 || fileData.length > kKnMaxFileSize) return nil;
 
-    BOOL isSVG = [[expanded.pathExtension lowercaseString] isEqualToString:@"svg"];
-    CIImage *img = isSVG
-        ? kn_rasterize_svg(fileData, targetW, targetH, aspectFill)
-        : kn_load_raster_image(fileData, targetW, targetH, aspectFill);
-    if (!img) return nil;
+    CIImage *base = isSVG
+        ? kn_rasterize_svg_base(fileData, wantSvgDim)
+        : kn_decode_raster_base(fileData);
+    if (!base) return nil;
 
     KnImageCacheEntry *entry = [KnImageCacheEntry new];
     entry.mtime = mtime;
-    entry.image = img;
+    entry.image = base;
+    entry.svgMaxDim = isSVG ? wantSvgDim : 0;
 
     os_unfair_lock_lock(&_cacheLock);
     if (_imageCache.count >= kKnMaxCacheEntries) [_imageCache removeAllObjects];
-    _imageCache[key] = entry;
+    _imageCache[expanded] = entry;
     os_unfair_lock_unlock(&_cacheLock);
 
-    return img;
+    return kn_fit_image(base, targetW, targetH, aspectFill);
 }
 
 - (void)enqueueSegmentationForBuffer:(CVPixelBufferRef)src {

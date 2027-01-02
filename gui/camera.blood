@@ -14,6 +14,7 @@ priv extern service GuiPreview {
     fn poll(mut bgra: [u8], mut seq: [u64], mut meta: [u32]) -> i32 = "kn_gui_preview_poll"
     fn set_res(idx: i32) -> bool = "kn_gui_preview_set_res"
     fn pick_file(kind: [u8], mut out: [u8]) -> i32 = "kn_gui_pick_file"
+    fn image_size(path: [u8], mut wh: [u32]) -> bool = "kn_gui_preview_image_size"
 }
 
 priv struct CamSliderMeta { key: str, drag: str, label: str, hint: str }
@@ -37,19 +38,18 @@ priv fn basename_short(path: str) -> str {
     if last.is_empty() { path.clone() } else { last.clone() }
 }
 
+priv fn cam_ipc_send(payload: str) needs { CamIpc } {
+    if payload.is_empty() { return }
+    let reply = Vec.filled<u8>(64, 0)
+    let _ = CamIpc.send(payload, mut reply)
+}
+
 priv fn cam_ipc_reload() needs { CamIpc } {
-    let reply = Vec.filled<u8>(64, 0)
-    let _ = CamIpc.send("{\"cmd\":\"reload\"}\n", mut reply)
+    cam_ipc_send("{\"cmd\":\"reload\"}\n")
 }
 
-priv fn cam_ipc_clear_preview() needs { CamIpc } {
-    let reply = Vec.filled<u8>(64, 0)
-    let _ = CamIpc.send("{\"cmd\":\"clear_preview\"}\n", mut reply)
-}
-
-priv fn cam_ipc_drag(s: Editor, key: str, value: f64) needs { CamIpc } {
+priv fn cam_ipc_drag_payload(s: Editor, key: str, value: f64) -> str {
     let cam_id = active_cam_profile_id(s)
-    let payload = ""
     if key.starts_with("uvc:") {
         let field = key[4..].clone()
         let iv = std.f64.round(value).to_i64()
@@ -57,22 +57,22 @@ priv fn cam_ipc_drag(s: Editor, key: str, value: f64) needs { CamIpc } {
             else if field == "white_balance" { "\"auto_white_balance\":false," }
             else if field == "exposure" { "\"auto_exposure\":false," }
             else { "" }
-        payload = "{\"cmd\":\"preview_patch\",\"camera_id\":${std.json.encode(cam_id)},\"uvc\":{$auto_off${std.json.encode(field)}:$iv}}\n"
+        return "{\"cmd\":\"preview_patch\",\"camera_id\":${std.json.encode(cam_id)},\"uvc\":{$auto_off${std.json.encode(field)}:$iv}}\n"
     } else if key.starts_with("color:") {
         let field = key[6..].clone()
-        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"color\":{${std.json.encode(field)}:$value}}}\n"
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"color\":{${std.json.encode(field)}:$value}}}\n"
     } else if key == "scene:zoom" {
-        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"zoom\":$value}}\n"
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"zoom\":$value}}\n"
     } else if key == "scene:pan_x" {
-        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_x\":$value}}\n"
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_x\":$value}}\n"
     } else if key == "scene:pan_y" {
-        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_y\":$value}}\n"
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"pan_y\":$value}}\n"
     } else if key == "bg:strength" {
         let bg = camera_active_background(s.cfg.camera)
-        payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"background\":{\"mode\":${std.json.encode(bg.mode)},\"strength\":$value}}}\n"
+        return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"background\":{\"mode\":${std.json.encode(bg.mode)},\"strength\":$value}}}\n"
     } else if key == "lut:intensity" {
         if camera_active_lut(s.cfg.camera) is .Some(l) {
-            payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"lut\":{\"path\":${std.json.encode(l.path)},\"intensity\":$value}}}\n"
+            return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"lut\":{\"path\":${std.json.encode(l.path)},\"intensity\":$value}}}\n"
         }
     } else if key.starts_with("ov:") {
         let rest = key[3..].clone()
@@ -96,12 +96,424 @@ priv fn cam_ipc_drag(s: Editor, key: str, value: f64) needs { CamIpc } {
                 entry.push("}")
                 items.push(entry)
             }
-            payload = "{\"cmd\":\"preview_patch\",\"pipeline\":{\"overlays\":[${std.text.join(items, ",")}]}}\n"
+            return "{\"cmd\":\"preview_patch\",\"pipeline\":{\"overlays\":[${std.text.join(items, ",")}]}}\n"
         }
     }
-    if !payload.is_empty() {
-        let reply = Vec.filled<u8>(64, 0)
-        let _ = CamIpc.send(payload, mut reply)
+    ""
+}
+
+priv fn cam_ipc_overlay_patch(s: Editor, d: OvCanvasDrag) -> str {
+    let items = Vec.new<str>()
+    for ov_name in camera_active_overlays(s.cfg.camera) {
+        let .Some(ov) = s.cfg.camera.overlays.get_view(ov_name) else { continue }
+        let op = ov.opacity ?? 1.0
+        let sc_opt: Option<f64> = if ov_name == d.name { .Some(d.cur_scale) } else { ov.scale }
+        let xv = if ov_name == d.name { d.cur_x } else { ov.x ?? 0.0 }
+        let yv = if ov_name == d.name { d.cur_y } else { ov.y ?? 0.0 }
+        let entry = "{\"path\":${std.json.encode(ov.path)},\"opacity\":$op"
+        if sc_opt is .Some(sc) && sc > 0.01 {
+            entry.push(",\"scale\":$sc,\"x\":$xv,\"y\":$yv")
+        }
+        entry.push("}")
+        items.push(entry)
+    }
+    "{\"cmd\":\"preview_patch\",\"pipeline\":{\"overlays\":[${std.text.join(items, ",")}]}}\n"
+}
+
+priv fn apply_camera_ipc_msg(mut state: Editor, move msg: Msg) -> str needs { std.sys.Fs } {
+    if msg is .CamDrag { key, value } {
+        let k = key.clone()
+        update(mut state, .CamDrag { key: k.clone(), value })
+        return cam_ipc_drag_payload(state, k, value)
+    }
+    if msg is .CamDragCancel {
+        update(mut state, .CamDragCancel)
+        return "{\"cmd\":\"clear_preview\"}\n"
+    }
+    if msg is .CamOvDragMove { px, py, pw, ph, no_snap, time_ns } {
+        update(mut state, .CamOvDragMove { px, py, pw, ph, no_snap, time_ns })
+        if state.cam_ov_drag is .Some(d) && d.moved {
+            let due = time_ns == 0u64 || state.cam_ov_ipc_ns == 0u64 ||
+                (time_ns >= state.cam_ov_ipc_ns && time_ns - state.cam_ov_ipc_ns >= 33_000_000u64)
+            if due {
+                state.cam_ov_ipc_ns = time_ns
+                return cam_ipc_overlay_patch(state, d)
+            }
+        }
+        return ""
+    }
+    if msg is .CamOvDragCancel {
+        let was_moved = state.cam_ov_drag is .Some(d) && d.moved
+        update(mut state, .CamOvDragCancel)
+        return if was_moved { "{\"cmd\":\"clear_preview\"}\n" } else { "" }
+    }
+    update(mut state, move msg)
+    if state.cam_ipc_saved { "{\"cmd\":\"reload\"}\n" } else { "" }
+}
+
+// ---------- PREVIEW CANVAS OVERLAY INTERACTION (Direct Move + Corner Resize) ----------
+
+priv struct OvPreviewBox {
+    name: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    is_full: bool
+}
+
+priv const OV_HANDLE_INSET: f32 = 6.0
+priv const OV_HANDLE_HIT: f32 = 10.0
+
+priv fn ov_mode_handle(m: OvDragMode) -> u8 {
+    match m {
+        .Move => 1u8
+        .ResizeTL => 2u8
+        .ResizeTR => 3u8
+        .ResizeBL => 4u8
+        .ResizeBR => 5u8
+    }
+}
+
+priv fn ov_handle_pts(b: OvPreviewBox, pw: f32, ph: f32) -> (f32, f32, f32, f32) {
+    let hi_x = std.f32.max(OV_HANDLE_INSET, pw - OV_HANDLE_INSET)
+    let hi_y = std.f32.max(OV_HANDLE_INSET, ph - OV_HANDLE_INSET)
+    (
+        std.f32.clamp(b.x, OV_HANDLE_INSET, hi_x),
+        std.f32.clamp(b.y, OV_HANDLE_INSET, hi_y),
+        std.f32.clamp(b.x + b.w, OV_HANDLE_INSET, hi_x),
+        std.f32.clamp(b.y + b.h, OV_HANDLE_INSET, hi_y),
+    )
+}
+
+priv fn step_ov_canvas_drag(mut d: OvCanvasDrag, px: f32, py: f32, pw: f32, ph: f32, no_snap: bool) {
+    let dist = std.f32.abs(px - d.start_px) + std.f32.abs(py - d.start_py)
+    if !d.moved && dist < 2.0 { return }
+    d.moved = true
+    let pw_f = pw.to_f64()
+    let ph_f = ph.to_f64()
+
+    if d.mode is .Move {
+        let w_norm = d.init_scale
+        let h_norm = w_norm * (16.0 / 9.0) / d.aspect
+        let nx = d.init_x + (px - d.start_px).to_f64() / pw_f
+        let ny = d.init_y + (py - d.start_py).to_f64() / ph_f
+        let snap_cx = false
+        let snap_cy = false
+        if !no_snap {
+            let sx = 5.0 / pw_f
+            let sy = 5.0 / ph_f
+            if std.f64.abs((nx + w_norm * 0.5) - 0.5) <= sx {
+                nx = 0.5 - w_norm * 0.5
+                snap_cx = true
+            } else if std.f64.abs(nx) <= sx {
+                nx = 0.0
+            } else if std.f64.abs(nx + w_norm - 1.0) <= sx {
+                nx = 1.0 - w_norm
+            }
+            if std.f64.abs((ny + h_norm * 0.5) - 0.5) <= sy {
+                ny = 0.5 - h_norm * 0.5
+                snap_cy = true
+            } else if std.f64.abs(ny) <= sy {
+                ny = 0.0
+            } else if std.f64.abs(ny + h_norm - 1.0) <= sy {
+                ny = 1.0 - h_norm
+            }
+        }
+        let pad_x = std.f64.min(16.0 / pw_f, w_norm)
+        let pad_y = std.f64.min(16.0 / ph_f, h_norm)
+        let lo_x = std.f64.max(-0.95, -w_norm + pad_x)
+        let hi_x = std.f64.max(lo_x, std.f64.min(1.95, 1.0 - pad_x))
+        let lo_y = std.f64.max(-0.95, -h_norm + pad_y)
+        let hi_y = std.f64.max(lo_y, std.f64.min(1.95, 1.0 - pad_y))
+        d.cur_x = std.f64.clamp(nx, lo_x, hi_x)
+        d.cur_y = std.f64.clamp(ny, lo_y, hi_y)
+        d.cur_scale = d.init_scale
+        d.snap_cx = snap_cx
+        d.snap_cy = snap_cy
+        return
+    }
+
+    // Aspect-preserving corner resize anchored at the opposite corner with zero initial grab jump.
+    let x0 = d.init_x * pw_f
+    let y0 = d.init_y * ph_f
+    let w0 = d.init_scale * pw_f
+    let h0 = w0 / d.aspect
+    let x1 = x0 + w0
+    let y1 = y0 + h0
+    let mdx = (px - d.start_px).to_f64()
+    let mdy = (py - d.start_py).to_f64()
+    let (tx, ty) = match d.mode {
+        .ResizeBR => (w0 + mdx, h0 + mdy)
+        .ResizeBL => (w0 - mdx, h0 + mdy)
+        .ResizeTR => (w0 + mdx, h0 - mdy)
+        .ResizeTL => (w0 - mdx, h0 - mdy)
+        .Move => (w0, h0)
+    }
+    let proj = (tx * d.aspect + ty) / (d.aspect * d.aspect + 1.0)
+    let new_scale = std.f64.clamp((proj * d.aspect) / pw_f, 0.04, 2.0)
+    let nw = new_scale * pw_f
+    let nh = nw / d.aspect
+    let (nx_pt, ny_pt) = match d.mode {
+        .ResizeBR => (x0, y0)
+        .ResizeBL => (x1 - nw, y0)
+        .ResizeTR => (x0, y1 - nh)
+        .ResizeTL => (x1 - nw, y1 - nh)
+        .Move => (x0, y0)
+    }
+    d.cur_scale = new_scale
+    d.cur_x = std.f64.clamp(nx_pt / pw_f, -0.95, 1.95)
+    d.cur_y = std.f64.clamp(ny_pt / ph_f, -0.95, 1.95)
+    d.snap_cx = false
+    d.snap_cy = false
+}
+
+priv fn overlay_preview_boxes(s: Editor, pw: f32, ph: f32) -> Vec<OvPreviewBox> {
+    let out = Vec.new<OvPreviewBox>()
+    let cam = s.cfg.camera
+    for name in camera_active_overlays(cam) {
+        let .Some(ov) = cam.overlays.get_view(name) else { continue }
+        let aspect = overlay_aspect(s, ov.path)
+        if s.cam_ov_drag is .Some(d) && d.name == name && d.moved {
+            let bw = (d.cur_scale * pw.to_f64()).to_f32()
+            let bh = (bw.to_f64() / d.aspect).to_f32()
+            out.push(OvPreviewBox {
+                name: name.clone(),
+                x: (d.cur_x * pw.to_f64()).to_f32(),
+                y: (d.cur_y * ph.to_f64()).to_f32(),
+                w: bw,
+                h: bh,
+                is_full: false,
+            })
+            continue
+        }
+        let sc_opt: Option<f64> = if s.cam_drag_key == "ov:$name:scale" {
+            if s.cam_drag_val <= 0.01 { .None } else { .Some(s.cam_drag_val) }
+        } else { ov.scale }
+        if sc_opt is .Some(sc) && sc > 0.01 {
+            let xv = if s.cam_drag_key == "ov:$name:x" { s.cam_drag_val } else { ov.x ?? 0.0 }
+            let yv = if s.cam_drag_key == "ov:$name:y" { s.cam_drag_val } else { ov.y ?? 0.0 }
+            let bw = (sc * pw.to_f64()).to_f32()
+            let bh = (bw.to_f64() / aspect).to_f32()
+            out.push(OvPreviewBox {
+                name: name.clone(),
+                x: (xv * pw.to_f64()).to_f32(),
+                y: (yv * ph.to_f64()).to_f32(),
+                w: bw,
+                h: bh,
+                is_full: false,
+            })
+        } else {
+            out.push(OvPreviewBox { name: name.clone(), x: 0.0, y: 0.0, w: pw, h: ph, is_full: true })
+        }
+    }
+    out
+}
+
+priv fn hit_overlay_corners(b: OvPreviewBox, mx: f32, my: f32, pw: f32, ph: f32) -> Option<OvDragMode> {
+    let (hx0, hy0, hx1, hy1) = ov_handle_pts(b, pw, ph)
+    let best: Option<OvDragMode> = .None
+    let best_d2: f32 = OV_HANDLE_HIT * OV_HANDLE_HIT * 2.0 + 1.0
+    let pts: [(f32, f32, OvDragMode); 4] = [
+        (hx0, hy0, .ResizeTL),
+        (hx1, hy0, .ResizeTR),
+        (hx0, hy1, .ResizeBL),
+        (hx1, hy1, .ResizeBR),
+    ]
+    for item in pts {
+        let dx = mx - item.0
+        let dy = my - item.1
+        if std.f32.abs(dx) <= OV_HANDLE_HIT && std.f32.abs(dy) <= OV_HANDLE_HIT {
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                best = .Some(item.2)
+            }
+        }
+    }
+    best
+}
+
+priv fn hit_overlay(boxes: Vec<OvPreviewBox>, selected: str, mx: f32, my: f32, pw: f32, ph: f32) -> Option<(str, OvDragMode)> {
+    // Active corner handles on the currently selected overlay always win.
+    if !selected.is_empty() {
+        for b in boxes {
+            if b.name == selected {
+                if hit_overlay_corners(b, mx, my, pw, ph) is .Some(cm) {
+                    return .Some((b.name.clone(), cm))
+                }
+                break
+            }
+        }
+    }
+    // Check overlays topmost-first (last in active_overlays draws on top).
+    let i = boxes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b = boxes[i]
+        if b.w >= 28.0 && b.h >= 28.0 {
+            if hit_overlay_corners(b, mx, my, pw, ph) is .Some(cm) {
+                return .Some((b.name.clone(), cm))
+            }
+        }
+        if mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h {
+            return .Some((b.name.clone(), .Move))
+        }
+    }
+    .None
+}
+
+priv fn ov_fill_square(mut c: ui.canvas.Ctx, cx: f32, cy: f32, half: f32, ink: ui.Color) {
+    let tl = pt(cx - half, cy - half)
+    let tr = pt(cx + half, cy - half)
+    let br = pt(cx + half, cy + half)
+    let bl = pt(cx - half, cy + half)
+    c.tri_solid(tl, tr, br, ink, ui.engine.TRI_SHARP_CA)
+    c.tri_solid(tl, br, bl, ink, ui.engine.TRI_SHARP_AB)
+}
+
+priv fn ov_stroke_rect(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    c.line(pt(x0, y0), pt(x1, y0), st)
+    c.line(pt(x1, y0), pt(x1, y1), st)
+    c.line(pt(x1, y1), pt(x0, y1), st)
+    c.line(pt(x0, y1), pt(x0, y0), st)
+}
+
+priv fn paint_overlay_gizmos(
+    mut c: ui.canvas.Ctx,
+    boxes: Vec<OvPreviewBox>,
+    selected: str,
+    hovered: str,
+    hover_handle: u8,
+    dragging: bool,
+    drag_name: str,
+    drag_handle: u8,
+    snap_cx: bool,
+    snap_cy: bool,
+    pw: f32,
+    ph: f32,
+) {
+    if snap_cx {
+        let g = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(TUSK, 0.72), dash_period: 6.0, dash_duty: 0.5 }
+        c.line(pt(pw * 0.5, 0.0), pt(pw * 0.5, ph), g)
+    }
+    if snap_cy {
+        let g = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(TUSK, 0.72), dash_period: 6.0, dash_duty: 0.5 }
+        c.line(pt(0.0, ph * 0.5), pt(pw, ph * 0.5), g)
+    }
+
+    let hi_x = std.f32.max(1.0, pw - 1.0)
+    let hi_y = std.f32.max(1.0, ph - 1.0)
+    for b in boxes {
+        let is_sel = b.name == selected || (dragging && b.name == drag_name)
+        let is_hov = !dragging && b.name == hovered
+        if !is_sel && !is_hov { continue }
+
+        let x0 = std.f32.clamp(b.x, 1.0, hi_x)
+        let y0 = std.f32.clamp(b.y, 1.0, hi_y)
+        let x1 = std.f32.clamp(b.x + b.w, 1.0, hi_x)
+        let y1 = std.f32.clamp(b.y + b.h, 1.0, hi_y)
+
+        if is_sel {
+            let shadow = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(0x070a0f, 0.65) }
+            let border = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(TUSK, 1.0) }
+            ov_stroke_rect(mut c, x0, y0, x1, y1, shadow)
+            ov_stroke_rect(mut c, x0, y0, x1, y1, border)
+
+            let (hx0, hy0, hx1, hy1) = ov_handle_pts(b, pw, ph)
+            let active_h: u8 = if dragging && b.name == drag_name { drag_handle }
+                else if b.name == hovered { hover_handle }
+                else { 0u8 }
+            let corners: [(f32, f32, u8); 4] = [
+                (hx0, hy0, 2u8),
+                (hx1, hy0, 3u8),
+                (hx0, hy1, 4u8),
+                (hx1, hy1, 5u8),
+            ]
+            for h in corners {
+                let lit = active_h == h.2
+                let outer = if lit { 6.0 } else { 5.0 }
+                let inner = if lit { 4.5 } else { 3.5 }
+                ov_fill_square(mut c, h.0, h.1, outer, ui.Color.from_rgb(0x070a0f, 0.9))
+                ov_fill_square(mut c, h.0, h.1, inner, ui.Color.from_rgb(if lit { TUSK_HI } else { TEXT }, 1.0))
+            }
+        } else {
+            let shadow = ui.canvas.StrokeStyle { width: 2.5, ink: ui.Color.from_rgb(0x070a0f, 0.45) }
+            let subtle = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(TUSK, 0.65) }
+            ov_stroke_rect(mut c, x0, y0, x1, y1, shadow)
+            ov_stroke_rect(mut c, x0, y0, x1, y1, subtle)
+            if hover_handle >= 2u8 {
+                let (hx0, hy0, hx1, hy1) = ov_handle_pts(b, pw, ph)
+                let (cx, cy) = if hover_handle == 2u8 { (hx0, hy0) }
+                    else if hover_handle == 3u8 { (hx1, hy0) }
+                    else if hover_handle == 4u8 { (hx0, hy1) }
+                    else { (hx1, hy1) }
+                ov_fill_square(mut c, cx, cy, 5.5, ui.Color.from_rgb(0x070a0f, 0.85))
+                ov_fill_square(mut c, cx, cy, 4.0, ui.Color.from_rgb(TUSK, 1.0))
+            }
+        }
+    }
+}
+
+priv fn overlay_canvas_layer(s: Editor, mut v: ui.View<Msg>, pw: f32, ph: f32) {
+    let boxes = overlay_preview_boxes(s, pw, ph)
+    if boxes.is_empty() { return }
+    let sel = s.cam_ov_selected.clone()
+    let hov = s.cam_ov_hover.clone()
+    let hov_h = s.cam_ov_hover_handle
+    let dragging = s.cam_ov_drag.is_some()
+    let drag_name = if s.cam_ov_drag is .Some(d) { d.name.clone() } else { "" }
+    let drag_handle: u8 = if s.cam_ov_drag is .Some(d) { ov_mode_handle(d.mode) } else { 0u8 }
+    let snap_cx = s.cam_ov_drag is .Some(d) && d.moved && d.snap_cx
+    let snap_cy = s.cam_ov_drag is .Some(d) && d.moved && d.snap_cy
+    let paint_boxes = boxes.clone()
+    let paint_sel = sel.clone()
+    let paint_hov = hov.clone()
+    let paint_drag_name = drag_name.clone()
+    v.canvas_static("ov-gizmo", ui.Size { w: pw, h: ph }) { mut c =>
+        paint_overlay_gizmos(mut c, paint_boxes, paint_sel, paint_hov, hov_h, dragging, paint_drag_name, drag_handle, snap_cx, snap_cy, pw, ph)
+    }
+    v.rect("ov-hit", ui.Box { w: fixed(pw), h: fixed(ph) })
+    v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } => {
+                if hit_overlay(boxes, sel, ev.x, ev.y, pw, ph) is .Some((name, mode)) {
+                    return .Send(.CamOvDragStart { name, mode, px: ev.x, py: ev.y, pw, ph })
+                }
+                if !sel.is_empty() {
+                    return .Send(.CamOvSelect { name: "" })
+                }
+                .Pass
+            }
+            .Move => {
+                if dragging {
+                    return .Send(.CamOvDragMove { px: ev.x, py: ev.y, pw, ph, no_snap: ev.mods.opt, time_ns: ev.time_ns })
+                }
+                let (next_hov, next_h) = match hit_overlay(boxes, sel, ev.x, ev.y, pw, ph) {
+                    .Some((name, mode)) => (name, ov_mode_handle(mode))
+                    .None => ("", 0u8)
+                }
+                if next_hov != hov || next_h != hov_h {
+                    return .Send(.CamOvHover { name: next_hov, handle: next_h })
+                }
+                .Pass
+            }
+            .Up { button: .Left } => {
+                if dragging { return .Send(.CamOvDragEnd) }
+                .Pass
+            }
+            .Cancel => {
+                if dragging { return .Send(.CamOvDragCancel) }
+                .Pass
+            }
+            .Leave => {
+                if !dragging && (!hov.is_empty() || hov_h != 0u8) {
+                    return .Send(.CamOvHover { name: "", handle: 0u8 })
+                }
+                .Pass
+            }
+            _ => .Pass
+        }
     }
 }
 
@@ -192,7 +604,13 @@ priv fn preview_status_text(s: Editor) -> (str, u32) {
 }
 
 priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
+    if s.cam_ov_drag.is_some() {
+        v.key(.Escape, ui.Mods {}, .CamOvDragCancel)
+    } else if !s.cam_ov_selected.is_empty() {
+        v.key(.Escape, ui.Mods {}, .CamOvSelect { name: "" })
+    }
     let chosen = s.cfg.camera.sources
+    let active_ovs = camera_active_overlays(s.cfg.camera)
     let can_enable = !chosen.is_empty() || camera_fallback_builtin(s.cfg.camera)
     let on = s.cfg.camera.enabled
     page_head(mut v, "Knurl Camera", "Live video, scenes, overlays, and camera controls. Changes save automatically.") { mut v =>
@@ -228,6 +646,8 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
                                 v.text_box("why", hint, fixed(310.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
                             }
                         }
+                    } else if !active_ovs.is_empty() {
+                        overlay_canvas_layer(s, mut v, pw, ph)
                     }
                 } else {
                     v.col("placeholder", ui.Box { w: fixed(pw), h: fixed(ph), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
@@ -285,7 +705,6 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
 
         // Quick-switch strip directly below the live video
         let cam = s.cfg.camera
-        let active_ovs = camera_active_overlays(cam)
         let ov_names = Vec.new<str>()
         for k in cam.overlays.keys_view() { ov_names.push(k.clone()) }
         ov_names.sort()
@@ -369,16 +788,28 @@ priv fn scene_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
         if all_ovs.is_empty() {
             v.text("no-ov", "Add transparent PNG or SVG images (logos, lower thirds, frames) and toggle them live.", v.style(muted()))
         } else {
+            if !active_ovs.is_empty() && std.os.macos() {
+                v.text("ov-drag-hint", "Drag on the preview to move, or drag corners to resize.", v.style(faint()))
+            }
             for name in all_ovs {
                 let .Some(ov) = cam.overlays.get_view(name) else { continue }
                 let is_on = active_ovs.contains(name)
+                let is_sel = is_on && s.cam_ov_selected == name
                 hairline(mut v, "ov-sep-$name")
                 v.row("ov-hd-$name", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                     let nm = name.clone()
                     scope_tab(mut v, "ov-tog-$name", if is_on { "On" } else { "Off" }, is_on, .CamToggleOverlay { name: nm })
-                    v.col("w", ui.Box { gap: 1.0 }) { mut v =>
-                        v.label_styled(name, v.style(strong()))
-                        v.label_styled(basename_short(ov.path), v.style(faint()))
+                    v.stack("ov-pick-$name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        if is_on {
+                            let st = ui.Style { bg: if is_sel { ink(TUSK_BED) } else { clear() }, hover_bg: ink(if is_sel { TUSK_BED } else { RAISED }), pressed_bg: ink(RAISED), radius: 6.0, pad: ui.Insets.zero() }
+                            v.button_box("action", "", .Fill, .Fill, v.style(st), .CamOvSelect { name: name.clone() })
+                            v.describe_label("Select $name on preview")
+                        }
+                        v.col("w", ui.Box { gap: 1.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+                            if is_on { v.decorative() }
+                            v.label_styled(name, v.style(if is_sel { type_style(13.0, TUSK, ui.FACE_MEDIUM) } else { strong() }))
+                            v.label_styled(basename_short(ov.path), v.style(faint()))
+                        }
                     }
                     if is_on {
                         icon_ghost(mut v, "ov-u-$name", "Move $name earlier", "arrow.up", .CamMoveOverlay { name: name.clone(), up: true })
@@ -387,8 +818,12 @@ priv fn scene_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
                     icon_ghost(mut v, "ov-x-$name", "Remove $name", "xmark", .CamDropOverlay { name: name.clone() })
                 }
                 if is_on {
+                    let canvas_drag = s.cam_ov_drag is .Some(d) && d.name == name && d.moved
+                    let shown_scale: Option<f64> = if s.cam_ov_drag is .Some(d) && d.name == name && d.moved { .Some(d.cur_scale) } else { ov.scale }
+                    let shown_x: Option<f64> = if s.cam_ov_drag is .Some(d) && d.name == name && d.moved { .Some(d.cur_x) } else { ov.x }
+                    let shown_y: Option<f64> = if s.cam_ov_drag is .Some(d) && d.name == name && d.moved { .Some(d.cur_y) } else { ov.y }
                     let presets = ["full", "tl", "tr", "bl", "br"]
-                    let p_sel: Option<u64> = if ov.scale.is_none() { .Some(0) } else { .None }
+                    let p_sel: Option<u64> = if shown_scale.is_none() { .Some(0) } else { .None }
                     let p_nm = name.clone()
                     v.row("ov-pos-$name", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
                         v.label_styled("Place", v.style(faint()))
@@ -402,22 +837,23 @@ priv fn scene_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
                         { x => "${std.f64.round(x * 100.0).to_i64()}%" },
                         { x => Msg.CamOverlayNum { name: nm_op.clone(), field: "opacity", value: .Some(x) } },
                         .Some(.CamOverlayNum { name: name.clone(), field: "opacity", value: .None }))
-                    if ov.scale is .Some(sv) && sv > 0.01 {
+                    if shown_scale is .Some(sv) && sv > 0.01 {
                         let nm_sc = name.clone()
                         let nm_x = name.clone()
                         let nm_y = name.clone()
+                        let sc_reset: Option<Msg> = if canvas_drag { .None } else { .Some(.CamOverlayNum { name: name.clone(), field: "scale", value: .None }) }
                         insp_slider(s, mut v, CamSliderMeta { key: "ov-sc-$name", drag: "ov:$name:scale", label: "Size", hint: "" },
-                            ov.scale, 0.18, 0.04, 1.0, 0.02, false,
+                            shown_scale, 0.18, 0.04, 1.0, 0.02, false,
                             { x => "${std.f64.round(x * 100.0).to_i64()}%" },
                             { x => Msg.CamOverlayNum { name: nm_sc.clone(), field: "scale", value: .Some(x) } },
-                            .Some(.CamOverlayNum { name: name.clone(), field: "scale", value: .None }))
+                            sc_reset)
                         insp_slider(s, mut v, CamSliderMeta { key: "ov-x-$name", drag: "ov:$name:x", label: "Left / Right", hint: "" },
-                            ov.x, 0.04, 0.0, 1.0, 0.02, false,
+                            shown_x, 0.04, 0.0, 1.0, 0.02, false,
                             { x => "${std.f64.round(x * 100.0).to_i64()}%" },
                             { x => Msg.CamOverlayNum { name: nm_x.clone(), field: "x", value: .Some(x) } },
                             .None)
                         insp_slider(s, mut v, CamSliderMeta { key: "ov-y-$name", drag: "ov:$name:y", label: "Top / Bottom", hint: "" },
-                            ov.y, 0.05, 0.0, 1.0, 0.02, false,
+                            shown_y, 0.05, 0.0, 1.0, 0.02, false,
                             { x => "${std.f64.round(x * 100.0).to_i64()}%" },
                             { x => Msg.CamOverlayNum { name: nm_y.clone(), field: "y", value: .Some(x) } },
                             .None)

@@ -1,5 +1,31 @@
 namespace knurlgui
 
+@derive(Copy, Eq)
+priv enum OvDragMode {
+    Move
+    ResizeTL
+    ResizeTR
+    ResizeBL
+    ResizeBR
+}
+
+priv struct OvCanvasDrag {
+    name: str
+    mode: OvDragMode
+    start_px: f32
+    start_py: f32
+    init_x: f64
+    init_y: f64
+    init_scale: f64
+    cur_x: f64
+    cur_y: f64
+    cur_scale: f64
+    aspect: f64
+    moved: bool = false
+    snap_cx: bool = false
+    snap_cy: bool = false
+}
+
 priv struct Editor {
     path: str
     original: Option<str> = .None
@@ -38,6 +64,12 @@ priv struct Editor {
     cam_lut_path: str = ""
     cam_drag_key: str = ""
     cam_drag_val: f64 = 0.0
+    cam_ov_selected: str = ""
+    cam_ov_hover: str = ""
+    cam_ov_hover_handle: u8 = 0u8
+    cam_ov_drag: Option<OvCanvasDrag> = .None
+    cam_ov_aspects: Map<str, f64> = Map.new()
+    cam_ov_ipc_ns: u64 = 0u64
     cam_reorder: Option<(u64, u64)> = .None
     cam_uvc_cam_id: str = ""
     cam_uvc: Map<str, UvcRangeReading> = Map.new()
@@ -109,6 +141,12 @@ priv enum Msg {
     CamClearOverlays
     CamOverlayPlace { name: str, preset: str }
     CamOverlayNum { name: str, field: str, value: Option<f64> }
+    CamOvSelect { name: str }
+    CamOvHover { name: str, handle: u8 }
+    CamOvDragStart { name: str, mode: OvDragMode, px: f32, py: f32, pw: f32, ph: f32 }
+    CamOvDragMove { px: f32, py: f32, pw: f32, ph: f32, no_snap: bool, time_ns: u64 }
+    CamOvDragEnd
+    CamOvDragCancel
     CamDrag { key: str, value: f64 }
     CamDragCancel
     Request { command: str }
@@ -224,7 +262,7 @@ priv fn start(path: str) -> Editor needs { std.sys.Fs } {
 }
 
 priv fn reload(mut s: Editor) needs { std.sys.Fs } {
-    if s.preview.is_some() || s.cam_drag_key != "" || s.recording || s.panel.pending != "" { return }
+    if s.preview.is_some() || s.cam_drag_key != "" || s.cam_ov_drag.is_some() || s.recording || s.panel.pending != "" { return }
     let current = snapshot(s.path) catch {
         Invalid { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
             s.disk_warning = "Cannot read config. Keeping previous settings."
@@ -256,6 +294,7 @@ priv fn reload(mut s: Editor) needs { std.sys.Fs } {
     s.status = "Reloaded from disk"
     sync_inspector(mut s)
     sync_camera_drafts(mut s)
+    sync_ov_selection(mut s)
 }
 
 priv fn persist(mut s: Editor, setting: Option<(u64, str)>) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -406,6 +445,61 @@ priv fn update_active_overlays(mut cfg: CameraConfig, list: Vec<str>) {
     cfg.active_overlays = list.clone()
 }
 
+priv fn round3(v: f64) -> f64 { std.f64.round(v * 1000.0) / 1000.0 }
+
+priv fn overlay_aspect(s: Editor, path: str) -> f64 {
+    let a = s.cam_ov_aspects.lookup(path) ?? 1.0
+    if a > 0.05 && a < 20.0 { a } else { 1.0 }
+}
+
+// Auto-pick full-frame for ~16:9 graphics (frames, lower thirds) and centered/scaled for logos.
+priv fn default_overlay_config(path: str, aspect: Option<f64>) -> OverlayConfig {
+    let .Some(a) = aspect else { return OverlayConfig { path: path.clone(), opacity: .Some(1.0) } }
+    if a <= 0.05 || a >= 20.0 || (a >= 1.65 && a <= 1.92) {
+        return OverlayConfig { path: path.clone(), opacity: .Some(1.0) }
+    }
+    let sc = round3(std.f64.clamp(std.f64.min(0.28, 0.32 * a * 9.0 / 16.0), 0.08, 0.28))
+    let h_norm = sc * (16.0 / 9.0) / a
+    let x = round3(std.f64.clamp((1.0 - sc) * 0.5, 0.04, 0.90))
+    let y = round3(std.f64.clamp((1.0 - h_norm) * 0.5, 0.04, 0.90))
+    OverlayConfig { path: path.clone(), x: .Some(x), y: .Some(y), scale: .Some(sc), opacity: .Some(1.0) }
+}
+
+// Normalized (x, y, scale) matching camera/pipeline.m, including aspectFill for Full overlays.
+priv fn overlay_initial_placement(ov: OverlayConfig, aspect: f64) -> (f64, f64, f64) {
+    if ov.scale is .Some(sc) && sc > 0.01 {
+        return (ov.x ?? 0.0, ov.y ?? 0.0, sc)
+    }
+    let frame_aspect = 16.0 / 9.0
+    if aspect >= frame_aspect {
+        let sc = aspect / frame_aspect
+        return ((1.0 - sc) * 0.5, 0.0, sc)
+    }
+    (0.0, (1.0 - frame_aspect / aspect) * 0.5, 1.0)
+}
+
+priv fn clear_ov_interaction(mut s: Editor) {
+    s.cam_ov_drag = .None
+    s.cam_ov_hover = ""
+    s.cam_ov_hover_handle = 0u8
+    s.cam_ov_ipc_ns = 0u64
+}
+
+priv fn sync_ov_selection(mut s: Editor) {
+    let active = camera_active_overlays(s.cfg.camera)
+    if !s.cam_ov_selected.is_empty() && !active.contains(s.cam_ov_selected) {
+        s.cam_ov_selected = ""
+    }
+    if s.cam_ov_drag is .Some(d) && !active.contains(d.name) {
+        s.cam_ov_drag = .None
+        s.cam_ov_ipc_ns = 0u64
+    }
+    if !s.cam_ov_hover.is_empty() && !active.contains(s.cam_ov_hover) {
+        s.cam_ov_hover = ""
+        s.cam_ov_hover_handle = 0u8
+    }
+}
+
 priv fn overlay_label_from_path(path: str, existing: Map<str, OverlayConfig>) -> str {
     let parts = path.split("/")
     let file = parts[parts.len() - 1]
@@ -447,15 +541,16 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     match move msg {
         .Select { device } => {
             s.cam_reorder = .None
+            clear_ov_interaction(mut s)
             s.device = device
             s.lighting = false
             s.cameras = false
             sync_inspector(mut s)
             return
         }
-        .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; s.cam_reorder = .None; return }
-        .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); return }
-        .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; s.cam_reorder = .None; sync_camera_drafts(mut s); return }
+        .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; s.cam_reorder = .None; clear_ov_interaction(mut s); return }
+        .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); sync_ov_selection(mut s); return }
+        .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; s.cam_reorder = .None; clear_ov_interaction(mut s); sync_camera_drafts(mut s); return }
         .CamPreviewToggle => { s.cam_preview_on = !s.cam_preview_on; return }
         .CamFrameRate { fps } => {
             if s.cam_preview_shared || (s.cfg.camera.fps ?? 30) == fps { return }
@@ -530,7 +625,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             if !name.is_empty() && !next.scenes.contains(name) { return }
             next.active_scene = move name
             save_camera(mut s, next)
-            if !s.error { sync_camera_drafts(mut s) }
+            if !s.error { clear_ov_interaction(mut s); sync_ov_selection(mut s); sync_camera_drafts(mut s) }
             return
         }
         .CamNewSceneInput { value } => { s.cam_new_scene = move value; return }
@@ -553,6 +648,8 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             if !s.error {
                 s.cam_adding_scene = false
                 s.cam_new_scene = ""
+                clear_ov_interaction(mut s)
+                sync_ov_selection(mut s)
                 sync_camera_drafts(mut s)
             }
             return
@@ -562,7 +659,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             next.scenes.remove(name)
             if next.active_scene == name { next.active_scene = "" }
             save_camera(mut s, next)
-            if !s.error { sync_camera_drafts(mut s) }
+            if !s.error { clear_ov_interaction(mut s); sync_ov_selection(mut s); sync_camera_drafts(mut s) }
             return
         }
         .CamSceneCamera { id } => {
@@ -762,12 +859,14 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
                 return
             }
             let next = s.cfg.camera.clone()
-            next.overlays.insert(name.clone(), OverlayConfig { path: path_val, opacity: .Some(1.0) })
+            let ov_cfg = default_overlay_config(path_val, s.cam_ov_aspects.lookup(path_val))
+            next.overlays.insert(name.clone(), ov_cfg)
             let active = camera_active_overlays(next)
-            if !active.contains(name) { active.push(name) }
+            if !active.contains(name) { active.push(name.clone()) }
             update_active_overlays(mut next, active)
             save_camera(mut s, next)
             if !s.error {
+                s.cam_ov_selected = name
                 s.cam_new_ov_name = ""
                 s.cam_new_ov_path = ""
                 s.cam_rev += 1
@@ -779,15 +878,20 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             if !cam_path_ok(trimmed) { return }
             let next = s.cfg.camera.clone()
             let name = overlay_label_from_path(trimmed, next.overlays)
-            next.overlays.insert(name.clone(), OverlayConfig { path: trimmed, opacity: .Some(1.0) })
+            let ov_cfg = default_overlay_config(trimmed, s.cam_ov_aspects.lookup(trimmed))
+            next.overlays.insert(name.clone(), ov_cfg)
             let active = camera_active_overlays(next)
-            if !active.contains(name) { active.push(name) }
+            if !active.contains(name) { active.push(name.clone()) }
             update_active_overlays(mut next, active)
             save_camera(mut s, next)
-            if !s.error { s.cam_rev += 1 }
+            if !s.error {
+                s.cam_ov_selected = name
+                s.cam_rev += 1
+            }
             return
         }
         .CamOverlayPlace { name, preset } => {
+            clear_ov_interaction(mut s)
             let next = s.cfg.camera.clone()
             let .Some(ov_view) = next.overlays.get_view(name) else { return }
             let ov = ov_view.to_owned()
@@ -799,8 +903,10 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
                 "br" => { ov.scale = .Some(0.18); ov.x = .Some(0.78); ov.y = .Some(0.78) }
                 _ => return
             }
+            let sel = name.clone()
             next.overlays.insert(move name, ov)
             save_camera(mut s, next)
+            if !s.error { s.cam_ov_selected = sel }
             return
         }
         .CamDropOverlay { name } => {
@@ -821,6 +927,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
                 }
             }
             save_camera(mut s, next)
+            sync_ov_selection(mut s)
             return
         }
         .CamToggleOverlay { name } => {
@@ -832,9 +939,14 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             for item in cur {
                 if item == name { present = true } else { out.push(item.clone()) }
             }
+            let toggled = name.clone()
             if !present { out.push(move name) }
             update_active_overlays(mut next, out)
             save_camera(mut s, next)
+            if !s.error {
+                if !present { s.cam_ov_selected = toggled }
+                sync_ov_selection(mut s)
+            }
             return
         }
         .CamMoveOverlay { name, up } => {
@@ -855,6 +967,8 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             let next = s.cfg.camera.clone()
             update_active_overlays(mut next, Vec.new<str>())
             save_camera(mut s, next)
+            clear_ov_interaction(mut s)
+            s.cam_ov_selected = ""
             return
         }
         .CamOverlayNum { name, field, value } => {
@@ -872,8 +986,75 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
                 "y" => ov.y = value
                 _ => return
             }
+            let sel = name.clone()
             next.overlays.insert(move name, ov)
             save_camera(mut s, next)
+            if !s.error { s.cam_ov_selected = sel }
+            return
+        }
+        .CamOvSelect { name } => {
+            s.cam_ov_drag = .None
+            s.cam_ov_ipc_ns = 0u64
+            if name.is_empty() || camera_active_overlays(s.cfg.camera).contains(name) {
+                s.cam_ov_selected = move name
+            }
+            return
+        }
+        .CamOvHover { name, handle } => {
+            s.cam_ov_hover = move name
+            s.cam_ov_hover_handle = handle
+            return
+        }
+        .CamOvDragStart { name, mode, px, py, pw, ph } => {
+            if pw <= 1.0 || ph <= 1.0 || !camera_active_overlays(s.cfg.camera).contains(name) { return }
+            let .Some(ov_view) = s.cfg.camera.overlays.get_view(name) else { return }
+            let ov = ov_view.to_owned()
+            let aspect = overlay_aspect(s, ov.path)
+            let (ix, iy, isc) = overlay_initial_placement(ov, aspect)
+            s.cam_drag_key = ""
+            s.cam_ov_selected = name.clone()
+            s.cam_ov_ipc_ns = 0u64
+            s.cam_ov_drag = .Some(OvCanvasDrag {
+                name: move name,
+                mode,
+                start_px: px,
+                start_py: py,
+                init_x: ix,
+                init_y: iy,
+                init_scale: isc,
+                cur_x: ix,
+                cur_y: iy,
+                cur_scale: isc,
+                aspect,
+            })
+            return
+        }
+        .CamOvDragMove { px, py, pw, ph, no_snap, .. } => {
+            if pw <= 1.0 || ph <= 1.0 { return }
+            let .Some(cur_drag) = s.cam_ov_drag.clone() else { return }
+            step_ov_canvas_drag(mut cur_drag, px, py, pw, ph, no_snap)
+            s.cam_ov_drag = .Some(cur_drag)
+            return
+        }
+        .CamOvDragEnd => {
+            let drag_opt = s.cam_ov_drag.clone()
+            s.cam_ov_drag = .None
+            s.cam_ov_ipc_ns = 0u64
+            let .Some(drag) = drag_opt else { return }
+            if !drag.moved { return }
+            let next = s.cfg.camera.clone()
+            let .Some(ov_view) = next.overlays.get_view(drag.name) else { return }
+            let ov = ov_view.to_owned()
+            ov.scale = .Some(round3(drag.cur_scale))
+            ov.x = .Some(round3(drag.cur_x))
+            ov.y = .Some(round3(drag.cur_y))
+            next.overlays.insert(drag.name.clone(), ov)
+            save_camera(mut s, next)
+            return
+        }
+        .CamOvDragCancel => {
+            s.cam_ov_drag = .None
+            s.cam_ov_ipc_ns = 0u64
             return
         }
         .CamDrag { key, value } => {

@@ -9,7 +9,7 @@ Package {
         macos: Link {
             c_sources: ["preview_mac.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["CoreFoundation", "Foundation", "AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreImage", "CoreMediaIO", "UniformTypeIdentifiers"]
+            frameworks: ["CoreFoundation", "Foundation", "AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreImage", "CoreMediaIO", "ImageIO", "UniformTypeIdentifiers"]
         }
         linux: Link { c_sources: ["preview_stub.c"] }
     }
