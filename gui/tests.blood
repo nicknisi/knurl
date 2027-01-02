@@ -526,3 +526,63 @@ test "app names and paths are shortened for display only" {
     assert short_path("/Users/me/.config/knurl/config.json") == "~/.config/knurl/config.json"
     assert short_path("/etc/knurl.json") == "/etc/knurl.json"
 }
+
+test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-save without clicking Save" {
+    provide { std.sys.MemFs } {
+        let path = "/cam-autosave.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}}}"#)?
+        let s = start(path)
+        update(mut s, .ShowCameras)
+        // Enable built-in fallback and camera without external sources — saves immediately!
+        update(mut s, .ToggleFallback)
+        assert !s.dirty && !s.error && camera_fallback_builtin(start(path).cfg.camera)
+        update(mut s, .ToggleCamera)
+        assert !s.dirty && start(path).cfg.camera.enabled
+
+        // Add USB camera, create a scene, pin camera, zoom, add & toggle overlays, blur, LUT, color & UVC
+        update(mut s, .AddCamera { item: Camera { id: "usb:2e1a:4c03:01", name: "Insta360 Link 2C" } })
+        assert start(path).cfg.camera.sources.len() == 1
+        update(mut s, .CamNewSceneInput { value: "main" })
+        update(mut s, .CamAddScene)
+        assert start(path).cfg.camera.active_scene == "main"
+        update(mut s, .CamSceneCamera { id: "usb:2e1a:4c03:01" })
+        update(mut s, .CamSceneZoom { value: 1.5 })
+        update(mut s, .CamNewOvName { value: "logo" })
+        update(mut s, .CamNewOvPath { value: "~/.config/knurl/overlays/logo.svg" })
+        update(mut s, .CamAddOverlay)
+        update(mut s, .CamBgMode { mode: "blur" })
+        update(mut s, .CamBgStrength { value: 16.0 })
+        update(mut s, .CamLutPathDraft { value: "~/.config/knurl/luts/warm.cube" })
+        update(mut s, .CamLutApply)
+        update(mut s, .CamMirror { value: "true" })
+        update(mut s, .CamColor { field: "contrast", value: .Some(1.15) })
+        update(mut s, .CamUvcInt { field: "focus", value: .Some(42) })
+
+        let disk = start(path).cfg
+        assert disk.camera.active_scene == "main"
+        assert camera_active_overlays(disk.camera).len() == 1 && camera_active_overlays(disk.camera)[0] == "logo"
+        assert camera_active_background(disk.camera).mode == "blur"
+        assert camera_active_lut(disk.camera).is_some()
+        let cs = get_cam_settings(disk.camera, "usb:2e1a:4c03:01")
+        assert (cs.mirror ?? false) && (cs.uvc.clone() ?? UvcConfig {}).focus == .Some(42)
+        assert (cs.uvc.clone() ?? UvcConfig {}).auto_focus == .Some(false)
+        assert disk.devices[0].profiles[0].rows[0].action == "fn"
+
+        // camera: bindings format and validate cleanly
+        assert format_action("camera:scene:next") == "Next scene"
+        assert format_action("camera:overlay:logo:toggle") == "Overlay logo toggle"
+        assert action_category("camera:scene:main") == 5u8
+        assert valid_camera_action("camera:scene:main", disk.camera)
+        assert valid_camera_action("camera:overlay:logo:toggle", disk.camera)
+        assert !valid_camera_action("camera:scene:missing", disk.camera)
+
+        // All three Camera sub-tabs render cleanly in headless UI
+        let w = ui.Scene.open<Msg>(512u64, 1280.0, 860.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        for t in [0u8, 1u8, 2u8] {
+            update(mut s, .CamTab { tab: t })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+}

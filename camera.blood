@@ -16,28 +16,159 @@ priv fn camera_choice(available: Vec<Camera>, wanted: str) -> Option<Camera> {
     result
 }
 
+priv fn nudge_camera_worker() needs { Native } {
+    let reply = Vec.filled<u8>(64, 0)
+    let _ = Native.cam_ipc("{\"cmd\":\"reload\"}\n", mut reply)
+}
+
+priv fn apply_fallback(mut cfg: CameraConfig, arg: str) -> str {
+    let cur = camera_fallback_builtin(cfg)
+    let next = match arg {
+        "on" => true
+        "off" => false
+        "toggle" => !cur
+        _ => return "camera fallback expects on, off, or toggle"
+    }
+    cfg.fallback_builtin = if next { .Some(true) } else { .None }
+    if !next && cfg.sources.is_empty() { cfg.enabled = false }
+    ""
+}
+
+priv fn apply_scene(mut cfg: CameraConfig, target: str) -> str {
+    if target == "none" {
+        cfg.active_scene = ""
+        return ""
+    }
+    if target == "next" {
+        if cfg.scenes.is_empty() { return "no camera scenes configured" }
+        let names = Vec.new<str>()
+        for k in cfg.scenes.keys_view() { names.push(k.clone()) }
+        names.sort()
+        let next_idx: u64 = 0
+        for i in 0..names.len() {
+            if names[i] == cfg.active_scene {
+                next_idx = (i + 1) % names.len()
+                break
+            }
+        }
+        cfg.active_scene = names[next_idx].clone()
+        return ""
+    }
+    if !cfg.scenes.contains(target) { return "unknown camera scene ${std.json.encode(target)}" }
+    cfg.active_scene = target.clone()
+    ""
+}
+
+priv fn mutate_overlay_list(list: Vec<str>, name: str, op: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let present = false
+    for item in list {
+        if item == name {
+            present = true
+            if op == "on" { out.push(item.clone()) }
+        } else {
+            out.push(item.clone())
+        }
+    }
+    if (op == "on" || op == "toggle") && !present { out.push(name.clone()) }
+    out
+}
+
+priv fn apply_overlay(mut cfg: CameraConfig, args: Vec<str>) -> str {
+    if args.is_empty() { return "camera overlay expects clear or <on|off|toggle> NAME" }
+    let op = ""
+    let name = ""
+    if args.len() == 1 && args[0] == "clear" {
+        op = "clear"
+    } else if args.len() == 2 {
+        let a = args[0]
+        let b = args[1]
+        if a == "on" || a == "off" || a == "toggle" {
+            op = a.clone()
+            name = b.clone()
+        } else if b == "on" || b == "off" || b == "toggle" {
+            op = b.clone()
+            name = a.clone()
+        } else {
+            return "camera overlay expects clear or <on|off|toggle> NAME"
+        }
+        if !cfg.overlays.contains(name) { return "unknown camera overlay ${std.json.encode(name)}" }
+    } else {
+        return "camera overlay expects clear or <on|off|toggle> NAME"
+    }
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.overlays = if op == "clear" { Vec.new<str>() } else { mutate_overlay_list(sc.overlays, name, op) }
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return ""
+        }
+    }
+    cfg.active_overlays = if op == "clear" { Vec.new<str>() } else { mutate_overlay_list(cfg.active_overlays, name, op) }
+    ""
+}
+
+priv fn apply_background(mut cfg: CameraConfig, arg: str) -> str {
+    if arg != "none" && arg != "blur" && arg != "color" && arg != "image" && arg != "toggle" {
+        return "camera background expects none, blur, color, image, or toggle"
+    }
+    let cur = camera_active_background(cfg)
+    let next_mode = if arg == "toggle" {
+        if cur.mode == "none" { "blur" } else { "none" }
+    } else {
+        arg.clone()
+    }
+    let updated = BackgroundConfig {
+        mode: next_mode.clone(),
+        strength: if next_mode == "blur" && cur.strength.is_none() { .Some(12.0) } else { cur.strength },
+        color: cur.color.clone(),
+        path: cur.path.clone(),
+    }
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc_view) {
+            let sc = sc_view.to_owned()
+            sc.background = .Some(updated)
+            cfg.scenes.insert(cfg.active_scene.clone(), sc)
+            return ""
+        }
+    }
+    cfg.background = .Some(updated)
+    ""
+}
+
 priv fn camera_cli(args: Vec<str>, path: str) -> u8
     needs { Native, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let mode = args.get_cloned(0) ?? "list"
-    let choices = "list use clear on off run install uninstall"
+    let choices = "list use clear on off fallback scene overlay background controls preview run install uninstall"
     if !choices.split(" ").contains(mode) { return unknown_command("knurl camera", mode, choices) }
     if mode == "use" && args.len() < 2 {
         return error("camera use needs at least one name or ID\n  Run 'knurl camera list' to see your choices.")
     }
-    if mode != "use" && args.len() > 1 {
+    let no_args = mode == "list" || mode == "clear" || mode == "on" || mode == "off" ||
+        mode == "run" || mode == "install" || mode == "uninstall" || mode == "preview"
+    if no_args && args.len() > 1 {
         return error("'knurl camera $mode' takes no arguments\n  Try: knurl camera --help")
+    }
+    if (mode == "fallback" || mode == "scene" || mode == "background") && args.len() != 2 {
+        return error("'knurl camera $mode' needs one argument\n  Try: knurl camera --help")
+    }
+    if mode == "controls" && args.len() > 2 {
+        return error("'knurl camera controls' takes at most one camera ID")
     }
     let exe = std.sys.Process.self_path() ?? ""
     let dir = std.path.parent(std.sys.Fs.resolve(exe) ?? "") ?? ""
     if !dir.starts_with("/") { return error("cannot locate the Knurl installation") }
     let worker = if std.os.macos() && (std.sys.Fs.exists("$dir/KnurlDesktop") ?? false) { "$dir/KnurlDesktop" } else { "$dir/knurl-camera" }
-    if mode == "run" || mode == "install" || mode == "uninstall" {
+    if mode == "run" || mode == "install" || mode == "uninstall" || mode == "preview" {
         if mode == "run" {
             let .Some(profile) = read_config(path, names(), true) else { return 1 }
-            if (profile.devices.camera ?? CameraConfig {}).sources.is_empty() {
+            let cam_cfg = profile.devices.camera.clone() ?? CameraConfig {}
+            if cam_cfg.sources.is_empty() && !camera_fallback_builtin(cam_cfg) {
                 return error("choose sources in knurl-gui or use knurl camera use NAME first")
             }
-        } else if !std.os.macos() { return error("on Linux, load v4l2loopback instead") }
+        } else if !std.os.macos() {
+            return error(if mode == "preview" { "camera preview is only available on macOS" } else { "on Linux, load v4l2loopback instead" })
+        }
         let program = camera_program(dir)
         if !Native.launch(program, mode, path) {
             if std.os.macos() {
@@ -47,7 +178,19 @@ priv fn camera_cli(args: Vec<str>, path: str) -> u8
         }
         return 0
     }
-    let cfg = CameraConfig {}
+    if mode == "controls" {
+        if !std.os.macos() { return error("hardware UVC controls are currently macOS-only") }
+        let argv: Vec<str> = [worker.clone(), "controls"]
+        if args.len() == 2 { argv.push(args[1].clone()) }
+        let cmd = std.sys.argv_command(argv)
+        cmd.stdout = .Capture
+        cmd.timeout_ns = 5000000000
+        let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let .Some(out) = result else { return error("cannot query camera controls") }
+        std.sys.Stdio.write_out(out.stdout) catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    let picked = Vec.new<Camera>()
     if mode == "list" || mode == "use" {
         let cmd = std.sys.argv_command([worker, "list"])
         cmd.stdout = .Capture
@@ -72,24 +215,41 @@ priv fn camera_cli(args: Vec<str>, path: str) -> u8
             let .Some(item) = camera_choice(live, args[i]) else {
                 return error("camera ${std.json.encode(args[i])} not found or name ambiguous\n  Use an ID from 'knurl camera list'.")
             }
-            cfg.sources.push(item.clone())
+            picked.push(item.clone())
         }
     }
     let .Some(profile) = read_config(path, names(), true) else { return 1 }
     let saved = profile.devices.camera.clone() ?? CameraConfig {}
-    if mode == "on" || mode == "off" {
-        if mode == "on" && saved.sources.is_empty() {
-            return error("no cameras selected\n  Run 'knurl camera list', then 'knurl camera use NAME'.")
+    let cfg = saved.clone()
+    if mode == "clear" {
+        cfg = CameraConfig {}
+    } else if mode == "use" {
+        cfg.sources = move picked
+    } else if mode == "on" || mode == "off" {
+        if mode == "on" && saved.sources.is_empty() && !camera_fallback_builtin(saved) {
+            return error("no cameras selected\n  Run 'knurl camera list', then 'knurl camera use NAME' or 'knurl camera fallback on'.")
         }
-        cfg = saved.clone()
         cfg.enabled = mode == "on"
-    } else if mode == "use" { cfg.enabled = saved.enabled }
+    } else if mode == "fallback" {
+        let err = apply_fallback(mut cfg, args[1])
+        if err != "" { return error(err) }
+    } else if mode == "scene" {
+        let err = apply_scene(mut cfg, args[1])
+        if err != "" { return error(err) }
+    } else if mode == "overlay" {
+        let err = apply_overlay(mut cfg, args.slice(1, args.len()))
+        if err != "" { return error(err) }
+    } else if mode == "background" {
+        let err = apply_background(mut cfg, args[1])
+        if err != "" { return error(err) }
+    }
     let why = camera_problem(cfg)
     if why != "" { return error(why) }
     remember_section(path, profile.original, "camera", std.json.encode(cfg)) catch {
         std.sys.IoError { kind, .. } => { return config_io_error(path, kind) }
         std.json.Bad { .. } => { return error("$path: invalid configuration") }
     }
+    nudge_camera_worker()
     std.sys.Stdio.eprintln("Saved camera settings to $path")
     0
 }
@@ -100,4 +260,47 @@ test "ambiguous camera labels need an exact identifier" {
     assert camera_choice([a.clone(), b.clone()], "UVC Camera").is_none()
     assert camera_choice([a.clone(), b], "usb:a").is_some()
     assert camera_problem(CameraConfig { sources: [a.clone(), a] }) != ""
+}
+
+test "scene cycling, overlay toggles, background toggle and builtin fallback mutate config cleanly" {
+    let overlays = Map.new<str, OverlayConfig>()
+    overlays.insert("logo", OverlayConfig { path: "~/logo.svg" })
+    overlays.insert("lower", OverlayConfig { path: "~/lower.png" })
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("desk", SceneConfig { overlays: ["logo"] })
+    scenes.insert("main", SceneConfig { overlays: ["logo", "lower"] })
+    let cfg = CameraConfig { overlays, scenes }
+
+    assert apply_fallback(mut cfg, "on") == ""
+    assert camera_fallback_builtin(cfg)
+    assert camera_problem(CameraConfig { enabled: true, fallback_builtin: .Some(true) }) == ""
+
+    // Scene cycling: empty -> desk -> main -> desk -> none
+    assert apply_scene(mut cfg, "next") == "" && cfg.active_scene == "desk"
+    assert apply_scene(mut cfg, "next") == "" && cfg.active_scene == "main"
+    assert apply_scene(mut cfg, "next") == "" && cfg.active_scene == "desk"
+
+    // Overlay toggle inside active scene ("desk")
+    assert apply_overlay(mut cfg, ["toggle", "lower"]) == ""
+    assert camera_active_overlays(cfg).len() == 2
+    assert apply_overlay(mut cfg, ["logo", "off"]) == ""
+    assert camera_active_overlays(cfg).len() == 1 && camera_active_overlays(cfg)[0] == "lower"
+    assert apply_overlay(mut cfg, ["clear"]) == ""
+    assert camera_active_overlays(cfg).is_empty()
+
+    // Background toggle preserves strength and toggles blur <-> none
+    assert apply_background(mut cfg, "toggle") == ""
+    assert camera_active_background(cfg).mode == "blur"
+    assert apply_background(mut cfg, "toggle") == ""
+    assert camera_active_background(cfg).mode == "none"
+
+    // Action validator accepts valid bindings and rejects unknowns
+    assert valid_camera_action("camera:scene:next", cfg)
+    assert valid_camera_action("camera:scene:main", cfg)
+    assert !valid_camera_action("camera:scene:missing", cfg)
+    assert valid_camera_action("camera:overlay:logo:toggle", cfg)
+    assert !valid_camera_action("camera:overlay:nope:toggle", cfg)
+    assert valid_camera_action("camera:background:toggle", cfg)
+    assert valid_camera_action("camera:fallback:toggle", cfg)
+    assert valid_camera_action("camera:preview", cfg)
 }

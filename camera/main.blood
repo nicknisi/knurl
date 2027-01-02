@@ -1,12 +1,14 @@
 namespace knurlcam
 
 // Only the worker links video frameworks. Native code owns the frame buffers;
-// Blood handles approval, priority, fallback and reconnect across both systems.
+// Blood handles approval, priority, scene selection, fallback and reconnect.
 priv extern service Video {
     fn inventory(mut data: [u8]) -> i32 = "kn_cam_inventory"
     fn start(mode: [u8]) -> i32 = "kn_cam_start"
+    fn watch(path: [u8]) = "kn_cam_watch"
     fn tick() -> i32 = "kn_cam_tick"
     fn open(id: [u8]) -> bool = "kn_cam_open"
+    fn configure(json: [u8]) = "kn_cam_configure"
     fn stop() = "kn_cam_stop"
     fn close() = "kn_cam_close"
 }
@@ -14,57 +16,190 @@ priv extern service Video {
 @derive(std.Json)
 priv struct Profile { camera: CameraConfig = CameraConfig {} }
 
-priv fn inventory() -> Option<Vec<Camera>> needs { Video } {
+priv struct LiveCamera { id: str, name: str, builtin: bool = false }
+
+@derive(std.Json)
+priv struct ResolvedOverlay {
+    path: str
+    @std.Json(omit_empty) x: Option<f64> = .None
+    @std.Json(omit_empty) y: Option<f64> = .None
+    @std.Json(omit_empty) scale: Option<f64> = .None
+    @std.Json(omit_empty) opacity: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct ResolvedPipeline {
+    mirror: bool = false
+    zoom: f64 = 1.0
+    pan_x: f64 = 0.0
+    pan_y: f64 = 0.0
+    @std.Json(omit_empty) color: Option<ColorConfig> = .None
+    @std.Json(omit_empty) lut: Option<LutConfig> = .None
+    background: BackgroundConfig = BackgroundConfig {}
+    overlays: Vec<ResolvedOverlay> = []
+}
+
+@derive(std.Json)
+priv struct ResolvedConfig {
+    camera_id: str = ""
+    camera_name: str = ""
+    active_scene: str = ""
+    @std.Json(omit_empty) uvc: Option<UvcConfig> = .None
+    pipeline: ResolvedPipeline = ResolvedPipeline {}
+}
+
+priv fn inventory() -> Option<Vec<LiveCamera>> needs { Video } {
     let data = Vec.filled<u8>(16384, 0)
     let size = Video.inventory(mut data)
     if size < 0 || size.to_u64() > data.len() { return .None }
     let raw = std.text.from_utf8_slice(data.view_of()[0..size.to_u64()]) ?? ""
-    let items = Vec.new<Camera>()
+    let items = Vec.new<LiveCamera>()
     for line in raw.lines() {
         let fields = line.split("\t")
-        if fields.len() != 2 { continue }
-        let item = Camera { id: fields[0].clone(), name: fields[1].clone() }
-        if camera_problem(CameraConfig { sources: [item.clone()] }) == "" { items.push(item) }
+        if fields.len() != 2 && fields.len() != 3 { continue }
+        let cam = Camera { id: fields[0].clone(), name: fields[1].clone() }
+        if camera_problem(CameraConfig { sources: [cam.clone()] }) == "" {
+            let builtin = fields.len() == 3 && fields[2] == "builtin"
+            items.push(LiveCamera { id: cam.id, name: cam.name, builtin })
+        }
     }
     .Some(items)
 }
 
-priv fn candidates(priority: Vec<Camera>, live: Vec<Camera>) -> Vec<Camera> {
-    let result = Vec.new<Camera>()
-    for wanted in priority {
-        let count: u64 = 0
-        for item in live { if wanted.id == item.id { count += 1 } }
-        if count == 1 { result.push(wanted.clone()) }
+priv fn find_unique(live: Vec<LiveCamera>, id: str) -> Option<LiveCamera> {
+    let found: Option<LiveCamera> = .None
+    for item in live {
+        if item.id != id { continue }
+        if found.is_some() { return .None }
+        found = .Some(item.clone())
+    }
+    found
+}
+
+priv fn find_unique_builtin(live: Vec<LiveCamera>) -> Option<LiveCamera> {
+    let found: Option<LiveCamera> = .None
+    for item in live {
+        if !item.builtin { continue }
+        if found.is_some() { return .None }
+        found = .Some(item.clone())
+    }
+    found
+}
+
+priv fn has_live_id(list: Vec<LiveCamera>, id: str) -> bool {
+    for item in list { if item.id == id { return true } }
+    false
+}
+
+priv fn source_approved(sources: Vec<Camera>, id: str) -> bool {
+    for s in sources { if s.id == id { return true } }
+    false
+}
+
+// Strict 3-step resolution:
+// 1. Active scene's preferred camera (if approved in sources or builtin when allowed)
+// 2. Ordered backup sources list
+// 3. Built-in system camera (when fallback_builtin is enabled)
+priv fn candidates(cfg: CameraConfig, live: Vec<LiveCamera>) -> Vec<LiveCamera> {
+    let result = Vec.new<LiveCamera>()
+    let allow_builtin = camera_fallback_builtin(cfg)
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
+            if sc.camera is .Some(pref) {
+                if pref == "builtin" {
+                    if find_unique_builtin(live) is .Some(b) {
+                        if allow_builtin || source_approved(cfg.sources, b.id) { result.push(b) }
+                    }
+                } else if source_approved(cfg.sources, pref) {
+                    if find_unique(live, pref) is .Some(c) { result.push(c) }
+                }
+            }
+        }
+    }
+    for wanted in cfg.sources {
+        if has_live_id(result, wanted.id) { continue }
+        if find_unique(live, wanted.id) is .Some(c) { result.push(c) }
+    }
+    if allow_builtin {
+        if find_unique_builtin(live) is .Some(b) {
+            if !has_live_id(result, b.id) { result.push(b) }
+        }
     }
     result
 }
 
-priv fn load(path: str, managed: bool) -> Vec<Camera> needs { std.sys.Fs } {
+priv fn resolve_config(cfg: CameraConfig, cam_id: str, cam_name: str, is_builtin: bool) -> ResolvedConfig {
+    let cam_settings: Option<CameraSettings> = if cfg.cameras.get_view(cam_id) is .Some(s) {
+        .Some(s.to_owned())
+    } else if is_builtin {
+        if cfg.cameras.get_view("builtin") is .Some(b) { .Some(b.to_owned()) } else { .None }
+    } else {
+        .None
+    }
+    let mirror = if cam_settings is .Some(cs) { cs.mirror ?? false } else { false }
+    let color: Option<ColorConfig> = if cam_settings is .Some(cs) { cs.color.clone() } else { .None }
+    let uvc: Option<UvcConfig> = if cam_settings is .Some(cs) { cs.uvc.clone() } else { .None }
+    let zoom: f64 = 1.0
+    let pan_x: f64 = 0.0
+    let pan_y: f64 = 0.0
+    if !cfg.active_scene.is_empty() {
+        if cfg.scenes.get_view(cfg.active_scene) is .Some(sc) {
+            zoom = sc.zoom ?? 1.0
+            pan_x = sc.pan_x ?? 0.0
+            pan_y = sc.pan_y ?? 0.0
+        }
+    }
+    let overlays = Vec.new<ResolvedOverlay>()
+    for name in camera_active_overlays(cfg) {
+        if cfg.overlays.get_view(name) is .Some(ov) {
+            overlays.push(ResolvedOverlay {
+                path: ov.path.clone(), x: ov.x, y: ov.y, scale: ov.scale, opacity: ov.opacity
+            })
+        }
+    }
+    ResolvedConfig {
+        camera_id: cam_id.clone(),
+        camera_name: cam_name.clone(),
+        active_scene: cfg.active_scene.clone(),
+        uvc,
+        pipeline: ResolvedPipeline {
+            mirror, zoom, pan_x, pan_y, color,
+            lut: camera_active_lut(cfg),
+            background: camera_active_background(cfg),
+            overlays,
+        }
+    }
+}
+
+priv fn load(path: str, managed: bool) -> Option<CameraConfig> needs { std.sys.Fs } {
     let raw = std.sys.Fs.read_text(path) ?? ""
     let decoded: Option<Profile> = try std.json.decode<Profile>(raw)
-    let .Some(cfg) = decoded else { return [] }
-    if (managed && !cfg.camera.enabled) || camera_problem(cfg.camera) != "" { return [] }
-    cfg.camera.sources.clone()
+    let .Some(cfg) = decoded else { return .None }
+    if (managed && !cfg.camera.enabled) || camera_problem(cfg.camera) != "" { return .None }
+    .Some(cfg.camera)
 }
 
 priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs } {
+    Video.watch(path)
     let current = ""
+    let current_builtin = false
     let retry = Map.new<str, u64>()
     let refresh: u64 = 0
     let published = ""
     let label = ""
+    let last_configured = ""
     loop {
         if desktop && published != (if current == "" { "idle" } else { current.clone() }) {
             published = if current == "" { "idle" } else { current.clone() }
             let state = if current == "" { "ready" } else { label.clone() }
             std.sys.Stdio.write_out("Camera: $state\n") catch { std.sys.IoError { .. } => { return 1 } }
         }
-        // tick services video and events for at most 500ms. It never opens a source.
+        // tick services video and events. It never opens a source.
         let demand = Video.tick()
         if demand < 0 { return if demand == -1 { 0 } else { 1 } }
         let now = std.perf.now_ns()
         if demand == 0 {
-            if current != "" { Video.stop(); current = "" }
+            if current != "" { Video.stop(); current = ""; current_builtin = false; last_configured = "" }
             retry.clear()
             refresh = 0
             continue
@@ -73,28 +208,51 @@ priv fn bridge(path: str, managed: bool, desktop: bool) -> u8 needs { Video, std
             retry.insert(current.clone(), now + 3000000000)
             Video.stop()
             current = ""
+            current_builtin = false
+            last_configured = ""
             refresh = 0
         }
+        if demand == 3 { refresh = 0; last_configured = "" }
         if now < refresh { continue }
         refresh = now + 1000000000
-        let allowed = load(path, managed)
-        let live = if allowed.is_empty() { Vec.new<Camera>() } else { inventory() ?? [] }
-        let available = candidates(allowed, live)
+        let loaded = load(path, managed)
+        let .Some(cfg) = loaded else {
+            if current != "" { Video.stop(); current = ""; current_builtin = false; last_configured = "" }
+            continue
+        }
+        let need_live = !cfg.sources.is_empty() || camera_fallback_builtin(cfg)
+        let live = if need_live { inventory() ?? [] } else { Vec.new<LiveCamera>() }
+        let available = candidates(cfg, live)
         let selected = false
+        let switched = false
         for item in available {
             if (retry.lookup(item.id) ?? 0) > now { continue }
             if current == item.id { selected = true; break }
-            if current != "" { Video.stop(); current = "" }
+            if current != "" { Video.stop(); current = ""; current_builtin = false; last_configured = "" }
             if Video.open(item.id) {
                 current = item.id.clone()
                 label = item.name.clone()
+                current_builtin = item.builtin
                 selected = true
+                switched = true
                 std.sys.Stdio.eprintln("Knurl Camera: using ${item.name}")
                 break
             }
             retry.insert(item.id.clone(), now + 5000000000)
         }
-        if !selected && current != "" { Video.stop(); current = "" }
+        if !selected && current != "" {
+            Video.stop()
+            current = ""
+            current_builtin = false
+            last_configured = ""
+        }
+        if selected {
+            let resolved = std.json.encode(resolve_config(cfg, current, label, current_builtin))
+            if switched || resolved != last_configured {
+                Video.configure(resolved)
+                last_configured = resolved
+            }
+        }
     }
 }
 
@@ -103,9 +261,23 @@ priv fn run(args: Vec<str>) -> u8 needs { Video, std.sys.Stdio, std.sys.Fs, std.
     if mode == "list" {
         let .Some(cameras) = inventory() else { return 1 }
         // Never offer an ambiguous hardware ID, even under distinct labels.
-        let unique = candidates(cameras, cameras)
+        let unique = Vec.new<Camera>()
+        for item in cameras {
+            if find_unique(cameras, item.id).is_some() {
+                unique.push(Camera { id: item.id.clone(), name: item.name.clone() })
+            }
+        }
         std.sys.Stdio.write_out("${std.json.encode(unique)}\n") catch { std.sys.IoError { .. } => { return 1 } }
         return 0
+    }
+    if mode == "controls" {
+        if args.get_view(1) is .Some(target) { Video.watch(target.to_owned()) }
+        let res = Video.start("controls")
+        return if res == 0 { 0 } else { 1 }
+    }
+    if mode == "preview" {
+        let res = Video.start("preview")
+        return if res == 0 { 0 } else { 1 }
     }
     let managed = mode == "managed" || mode == "desktop-camera"
     if !managed && mode != "run" && mode != "install" && mode != "uninstall" && mode != "menu" { return 1 }
@@ -126,11 +298,64 @@ pub fn main() -> u8 {
 test "prefer the approved desk camera after replug, never a lookalike" {
     let desk = Camera { id: "usb:desk", name: "UVC Camera" }
     let away = Camera { id: "mac:builtin", name: "Laptop" }
-    let other = Camera { id: "usb:other", name: "UVC Camera" }
-    let order: Vec<Camera> = [desk.clone(), away.clone()]
-    assert candidates(order, [other.clone(), away.clone()])[0].id == away.id
-    assert candidates(order, [away.clone(), desk.clone()])[0].id == desk.id
-    assert candidates(order, [other]).is_empty()
-    assert candidates(order, [desk.clone(), desk.clone()]).is_empty()
-    assert candidates(order, []).is_empty()
+    let live_desk = LiveCamera { id: "usb:desk", name: "UVC Camera" }
+    let live_away = LiveCamera { id: "mac:builtin", name: "Laptop", builtin: true }
+    let live_other = LiveCamera { id: "usb:other", name: "UVC Camera" }
+    let cfg = CameraConfig { sources: [desk.clone(), away.clone()] }
+    assert candidates(cfg, [live_other.clone(), live_away.clone()])[0].id == away.id
+    assert candidates(cfg, [live_away.clone(), live_desk.clone()])[0].id == desk.id
+    assert candidates(cfg, [live_other]).is_empty()
+    assert candidates(cfg, [live_desk.clone(), live_desk.clone()]).is_empty()
+    assert candidates(cfg, []).is_empty()
+}
+
+test "scene camera pinning and fallback_builtin work seamlessly on undock and redock" {
+    let elgato = Camera { id: "usb:elgato", name: "Elgato 4K" }
+    let link = Camera { id: "usb:link", name: "Insta360 Link 2C" }
+    let live_elgato = LiveCamera { id: "usb:elgato", name: "Elgato 4K" }
+    let live_link = LiveCamera { id: "usb:link", name: "Insta360 Link 2C" }
+    let live_builtin = LiveCamera { id: "mac:facetime", name: "FaceTime HD", builtin: true }
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("desk", SceneConfig { camera: .Some("usb:link") })
+    let cfg = CameraConfig {
+        sources: [elgato, link],
+        fallback_builtin: .Some(true),
+        active_scene: "desk",
+        scenes,
+    }
+    // Scene pins Link 2C even though Elgato is first in sources
+    assert candidates(cfg, [live_elgato.clone(), live_link, live_builtin.clone()])[0].id == "usb:link"
+    // Link unplugged -> falls back to Elgato 4K
+    assert candidates(cfg, [live_elgato, live_builtin.clone()])[0].id == "usb:elgato"
+    // Away from desk (all USB unplugged) -> falls back to built-in system camera
+    assert candidates(cfg, [live_builtin.clone()])[0].id == "mac:facetime"
+    // Built-in fallback disabled -> empty when USB unplugged
+    cfg.fallback_builtin = .None
+    assert candidates(cfg, [live_builtin]).is_empty()
+}
+
+test "resolve_config inherits builtin profile and orders overlays from active scene" {
+    let overlays = Map.new<str, OverlayConfig>()
+    overlays.insert("logo", OverlayConfig { path: "~/logo.svg", opacity: .Some(0.9) })
+    overlays.insert("lower", OverlayConfig { path: "~/lower.png" })
+    let cameras = Map.new<str, CameraSettings>()
+    cameras.insert("builtin", CameraSettings { mirror: .Some(true) })
+    let scenes = Map.new<str, SceneConfig>()
+    scenes.insert("main", SceneConfig {
+        overlays: ["logo", "lower"],
+        background: .Some(BackgroundConfig { mode: "blur", strength: .Some(14.0) }),
+    })
+    let cfg = CameraConfig {
+        fallback_builtin: .Some(true),
+        active_scene: "main",
+        cameras,
+        overlays,
+        scenes,
+    }
+    let r = resolve_config(cfg, "mac:facetime", "FaceTime HD", true)
+    assert r.pipeline.mirror
+    assert r.pipeline.background.mode == "blur"
+    assert r.pipeline.overlays.len() == 2
+    assert r.pipeline.overlays[0].path == "~/logo.svg"
+    assert r.pipeline.overlays[1].path == "~/lower.png"
 }

@@ -7,6 +7,8 @@ priv extern service Native {
     fn next(mut packet: [u8], probe: bool, asking: bool) -> i32 = "kn_next"
     fn watch(path: [u8]) = "kn_watch"
     fn job(program: [u8], config: [u8], action: [u8]) -> bool = "kn_job"
+    fn spawn(program: [u8], config: [u8], verb: [u8]) -> bool = "kn_spawn"
+    fn cam_ipc(req: [u8], mut reply: [u8]) -> i32 = "kn_cam_ipc"
     fn launch(program: [u8], mode: [u8], config: [u8]) -> bool = "kn_exec"
     fn lock(desktop: bool) -> bool = "kn_lock"
     fn manage(program: [u8], config: [u8]) = "kn_manage"
@@ -120,6 +122,17 @@ priv fn dispatch(mut state: State, config: Config, table: Vec<str>, event: i32, 
             std.sys.Stdio.eprintln("knurl: light request busy or unavailable")
         }
     }
+    if action == "camera:preview" {
+        let exe = std.sys.Process.self_path() ?? ""
+        if !Native.spawn(exe, path, "preview") {
+            std.sys.Stdio.eprintln("knurl: camera preview unavailable")
+        }
+    } else if action.starts_with("camera:") {
+        let exe = std.sys.Process.self_path() ?? ""
+        if !Native.job(exe, path, action) {
+            std.sys.Stdio.eprintln("knurl: camera request busy or unavailable")
+        }
+    }
     if action == "mic" && !select_mic() { std.sys.Stdio.eprintln("knurl: microphone unavailable") }
     if action == "missioncontrol" && !Native.mission_control() { std.sys.Stdio.eprintln("knurl: Mission Control unavailable on this platform") }
     if action.starts_with("exec:") && command([action[5..].clone()]).is_none() {
@@ -185,12 +198,13 @@ priv fn parse_config(path: str, text: str, table: Vec<str>, allow_empty: bool = 
         error("$path: expected au05, mx4, lights or camera")
         return .None
     }
+    let cam_cfg = devices.camera.clone() ?? CameraConfig {}
     if devices.au05 is .Some(cfg) {
-        let why = problem(table, cfg, false, devices.lights)
+        let why = problem(table, cfg, false, devices.lights, cam_cfg)
         if why != "" { error("au05: $why"); return .None }
     }
     if devices.mx4 is .Some(cfg) {
-        let why = problem(table, cfg, true, devices.lights)
+        let why = problem(table, cfg, true, devices.lights, cam_cfg)
         if why != "" { error("mx4: $why"); return .None }
     }
     .Some(devices)

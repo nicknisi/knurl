@@ -50,4 +50,46 @@ assert json.loads(Path("profile").read_text()) == {
 }
 PY
 ./knurl check link
-echo "Camera selection, fallback, failback, idle and persistence passed"
+
+# Exercise V1 scenes, overlays, background, fallback_builtin, and camera: action bindings end-to-end.
+python3 - <<'PY'
+import json
+from pathlib import Path
+Path("v1.json").write_text(json.dumps({
+    "au05": {"keys": {
+        "voice": "camera:scene:next",
+        "enter": "camera:overlay:logo:toggle",
+        "ctrl+c": "camera:background:toggle"
+    }},
+    "camera": {
+        "enabled": True,
+        "fallback_builtin": True,
+        "sources": [{"id": "usb:desk", "name": "Desk"}],
+        "overlays": {
+            "logo": {"path": "~/logo.svg", "opacity": 0.9},
+            "lower": {"path": "~/lower.png"}
+        },
+        "scenes": {
+            "main": {"camera": "usb:desk", "overlays": ["logo"], "background": {"mode": "blur", "strength": 14}},
+            "clean": {"overlays": [], "background": {"mode": "none"}}
+        },
+        "active_scene": "main"
+    }
+}))
+PY
+./knurl check v1.json
+./knurl camera --config v1.json scene next
+./knurl camera --config v1.json overlay toggle logo
+./knurl camera --config v1.json background toggle
+./knurl camera --config v1.json fallback off
+python3 - <<'PY'
+import json
+from pathlib import Path
+cam = json.loads(Path("v1.json").read_text())["camera"]
+assert cam["active_scene"] == "clean"
+assert cam["scenes"]["clean"]["overlays"] == ["logo"]
+assert cam["scenes"]["clean"]["background"]["mode"] == "blur"
+assert "fallback_builtin" not in cam
+PY
+./knurl check v1.json
+echo "Camera selection, fallback, failback, scenes, overlays, idle and persistence passed"

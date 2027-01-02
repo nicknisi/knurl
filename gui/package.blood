@@ -4,7 +4,7 @@ Package {
     toolchain: "0.0.28"
     entry: "knurlgui.main"
     ffi: Ffi {
-        symbols: ["kn_job", "kn_take", "kn_asset_w", "kn_asset_h", "kn_asset_rgba", "kn_natural_scroll"]
+        symbols: ["kn_job", "kn_take", "kn_cam_ipc", "kn_spawn", "kn_asset_w", "kn_asset_h", "kn_asset_rgba", "kn_natural_scroll"]
         common: Link { c_sources: ["generated/job.c", "assets.c", "scroll.c"] }
         macos: Link { frameworks: ["CoreFoundation"] }
     }

@@ -5,9 +5,9 @@ Package {
     ffi: Ffi {
         symbols: ["kn_cam_*"]
         macos: Link {
-            c_sources: ["mac.m", "menu.m"]
+            c_sources: ["mac.m", "menu.m", "uvc.m", "pipeline.m", "preview.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "CoreMediaIO", "CoreImage", "IOKit", "SystemExtensions", "AppKit"]
+            frameworks: ["Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "CoreMediaIO", "CoreImage", "Vision", "ImageIO", "QuartzCore", "IOKit", "SystemExtensions", "AppKit"]
         }
         linux: Link { c_sources: ["linux.c"] }
     }

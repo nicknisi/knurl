@@ -67,6 +67,8 @@ priv fn problem(cfg: Config) -> str {
                 if !inputs.insert(row.input.clone()) { return "$at: duplicate input" }
                 if row.action.starts_with("light:") {
                     if !valid_light_action(row.action, cfg.lights) { return "$at: invalid light action" }
+                } else if row.action.starts_with("camera:") {
+                    if !valid_camera_action(row.action, cfg.camera) { return "$at: invalid camera action" }
                 } else if !action_ok(row.action) { return "$at: invalid action" }
             }
         }

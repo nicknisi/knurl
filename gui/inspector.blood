@@ -129,6 +129,33 @@ priv fn special_inspector(input: str, direct: str, mut v: ui.View<Msg>) {
     preset_list(mut v, "system", input, direct, presets, false)
 }
 
+priv fn camera_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
+    let presets: Vec<Preset> = []
+    if !s.cfg.camera.scenes.is_empty() {
+        presets.push(Preset { label: "Next camera scene", action: "camera:scene:next" })
+        presets.push(Preset { label: "Default scene (no scene)", action: "camera:scene:none" })
+        let names: Vec<str> = []
+        for name in s.cfg.camera.scenes.keys_view() { names.push(name.clone()) }
+        names.sort()
+        for name in names {
+            presets.push(Preset { label: "Scene: $name", action: "camera:scene:$name" })
+        }
+    }
+    if !s.cfg.camera.overlays.is_empty() {
+        let names: Vec<str> = []
+        for name in s.cfg.camera.overlays.keys_view() { names.push(name.clone()) }
+        names.sort()
+        for name in names {
+            presets.push(Preset { label: "Toggle overlay: $name", action: "camera:overlay:$name:toggle" })
+        }
+        presets.push(Preset { label: "Clear active overlays", action: "camera:overlay:clear" })
+    }
+    presets.push(Preset { label: "Toggle background blur", action: "camera:background:toggle" })
+    presets.push(Preset { label: "Toggle built-in fallback", action: "camera:fallback:toggle" })
+    if std.os.macos() { presets.push(Preset { label: "Open camera preview", action: "camera:preview" }) }
+    preset_list(mut v, "camera-presets", input, direct, presets, false)
+}
+
 priv fn command_inspector(s: Editor, input: str, direct: str, mut v: ui.View<Msg>) {
     let cmd_val = if direct.starts_with("exec:") { direct[5..].clone() } else { "" }
     let target = input.clone()
@@ -162,12 +189,13 @@ priv fn inspector_contents(s: Editor, dev: Device, mut v: ui.View<Msg>) {
         }
     }
     sub_controls(s, dev, mut v)
-    segments(mut v, "kinds", .Fill, ["Keys", "Mouse", "Lights", "System", "Run"], .Some(s.action_tab.to_u64())) { i => Msg.SetActionTab { tab: i.to_u8() } }
+    segments(mut v, "kinds", .Fill, ["Keys", "Mouse", "Lights", "Sys", "Run", "Cam"], .Some(s.action_tab.to_u64())) { i => Msg.SetActionTab { tab: i.to_u8() } }
 
     if s.action_tab == 1u8 { mouse_inspector(input, direct, mut v) }
     else if s.action_tab == 2u8 { light_inspector(s, direct, mut v) }
     else if s.action_tab == 3u8 { special_inspector(input, direct, mut v) }
     else if s.action_tab == 4u8 { command_inspector(s, input, direct, mut v) }
+    else if s.action_tab == 5u8 { camera_inspector(s, input, direct, mut v) }
     else { shortcut_inspector(s, input, direct, mut v) }
 
     // Any action string Knurl accepts can be typed here.
@@ -179,7 +207,9 @@ priv fn inspector_contents(s: Editor, dev: Device, mut v: ui.View<Msg>) {
         Msg.SetControlActionRaw { input: target.clone(), action: move value }
     }
     if direct != "" {
-        let ok = if direct.starts_with("light:") { valid_light_action(direct, s.cfg.lights) } else { action_ok(direct) }
+        let ok = if direct.starts_with("light:") { valid_light_action(direct, s.cfg.lights) }
+            else if direct.starts_with("camera:") { valid_camera_action(direct, s.cfg.camera) }
+            else { action_ok(direct) }
         if !ok { v.label_styled("Knurl doesn't recognize this action.", v.style(type_style(12.0, WARN, ui.FACE_MEDIUM))) }
     }
 }

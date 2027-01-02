@@ -95,7 +95,8 @@ priv fn mappings(p: Profile) -> str {
 // Only called after validation: rows and app names are unique at this point.
 priv fn render(cfg: Config) -> str fails { std.json.Bad } {
     let root = cfg.root.clone()
-    if root.contains("camera") || !cfg.camera.sources.is_empty() {
+    if root.contains("camera") || !cfg.camera.sources.is_empty() || camera_fallback_builtin(cfg.camera) ||
+        !cfg.camera.overlays.is_empty() || !cfg.camera.scenes.is_empty() || !cfg.camera.cameras.is_empty() {
         root.insert("camera", std.json.encode(cfg.camera))
     }
     if cfg.lights.is_empty() { root.remove("lights") }

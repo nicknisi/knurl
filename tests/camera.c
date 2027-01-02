@@ -45,5 +45,7 @@ bool kn_cam_open(const uint8_t *id, size_t n) {
     return true;
 }
 
+void kn_cam_watch(const uint8_t *path, size_t n) { (void)path; (void)n; }
+void kn_cam_configure(const uint8_t *json, size_t n) { (void)json; (void)n; }
 void kn_cam_stop(void) { active = 0; }
 void kn_cam_close(void) { assert(step == 8 && !active); }
