@@ -5,6 +5,7 @@ priv struct Editor {
     original: Option<str> = .None
     cfg: Config = Config {}
     native_natural: bool = false
+    preview: Option<(u64, u64)> = .None
     device: u64 = 0
     lighting: bool = false
     cameras: bool = false
@@ -15,6 +16,7 @@ priv struct Editor {
     dirty: bool = false
     error: bool = false
     status: str = ""
+    disk_warning: str = ""
     revision: u64 = 0
     mx_control: str = "back"
     au_control: str = "voice"
@@ -38,6 +40,7 @@ priv enum Msg {
     DropCamera { index: u64 }
     Request { command: str }
     Poll
+    CheckFile
     Target { name: str }
     Level { name: str, kind: str, value: u64 }
     Forget { name: str }
@@ -48,6 +51,7 @@ priv enum Msg {
     DropRow { index: u64 }
     Input { index: u64, value: str }
     Action { index: u64, value: str }
+    Preview { setting: Option<(u64, u64)> }
     Setting { index: u64, value: str }
     SelectControl { input: str }
     SetControlAction { input: str, action: str }
@@ -124,11 +128,47 @@ priv fn start(path: str) -> Editor needs { std.sys.Fs } {
     s
 }
 
-priv fn save(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn reload(mut s: Editor) needs { std.sys.Fs } {
+    if s.preview.is_some() || s.recording || s.panel.pending != "" { return }
+    let current = snapshot(s.path) catch {
+        Invalid { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
+            s.disk_warning = "Cannot read config. Keeping previous settings."
+            return
+        }
+    }
+    if current == s.original { s.disk_warning = ""; return }
+    if current.is_none() { s.disk_warning = "Config missing. Keeping previous settings."; return }
+    if s.dirty { s.disk_warning = "File changed on disk. Your unsaved edits are still here."; return }
+    let next = start(s.path)
+    if next.original != current { return }
+    if next.locked { s.disk_warning = "File not loaded: ${next.status}"; return }
+    for i in 0..DEVICES.len() {
+        let old = s.cfg.devices[i]
+        let name = old.profiles[old.selected].name
+        let profiles = next.cfg.devices[i].profiles
+        for j in 0..profiles.len() {
+            if profiles[j].name == name { next.cfg.devices[i].selected = j; break }
+        }
+    }
+    if std.json.encode(s.cfg.lights) != std.json.encode(next.cfg.lights) { s.panel = Panel {} }
+    s.original = move next.original
+    s.cfg = move next.cfg
+    s.revision += 1
+    s.locked = false
+    s.error = false
+    s.disk_warning = ""
+    s.status = "Reloaded from disk"
+    sync_inspector(mut s)
+}
+
+priv fn persist(mut s: Editor, setting: Option<(u64, str)>) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
     if s.locked { fail Invalid { why: "Read only" } }
-    let why = problem(s.cfg)
+    // A hardware change must never publish a draft binding, camera or light.
+    let cfg = if setting.is_some() { parse(s.original ?? "{}")? } else { s.cfg.clone() }
+    if setting is .Some(change) { cfg.settings[change.0] = change.1.clone() }
+    let why = problem(cfg)
     if why != "" { fail Invalid { why } }
-    let text = render(s.cfg)?
+    let text = render(cfg)?
     if text.trim() == "{}" { fail Invalid { why: "Add a binding or setting first" } }
     if snapshot(s.path)? != s.original { fail Invalid { why: "File changed on disk. Reopen before editing." } }
     if s.original.is_none() {
@@ -142,9 +182,23 @@ priv fn save(mut s: Editor) needs { std.sys.Fs } fails { Invalid, std.sys.IoErro
     } }
     temp.commit()?
     s.original = .Some(move text)
-    s.dirty = false
+    s.disk_warning = ""
+    if setting is .Some(change) {
+        s.cfg.settings[change.0] = change.1.clone()
+        s.status = "Mouse setting saved"
+    } else {
+        s.dirty = false
+        s.status = "Saved"
+    }
     s.error = false
-    s.status = "Saved"
+}
+
+priv fn save(mut s: Editor, setting: Option<(u64, str)> = .None) needs { std.sys.Fs } {
+    s.error = true
+    persist(mut s, setting) catch {
+        Invalid { why } => s.status = why.clone()
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.status = "Cannot save. Check file and permissions."
+    }
 }
 
 priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
@@ -191,7 +245,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             s.panel.states.remove(name)
             choose_light(mut s.panel, "all")
         }
-        .Request { .. } | .Poll | .Idle => return
+        .Request { .. } | .Poll | .CheckFile | .Idle => return
         .Open { index } => { s.cfg.devices[d].selected = index; sync_inspector(mut s); return }
         .Validate => {
             let why = problem(s.cfg)
@@ -199,14 +253,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             s.status = if s.error { why.clone() } else { "Configuration valid" }
             return
         }
-        .Save => {
-            s.error = true
-            save(mut s) catch {
-                Invalid { why } => s.status = why.clone()
-                std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.status = "Cannot save. Check file and permissions."
-            }
-            return
-        }
+        .Save => { save(mut s); return }
         .AddApp => {
             let next = s.cfg.devices[d].profiles.len()
             s.cfg.devices[d].profiles.push(Profile {})
@@ -228,7 +275,12 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
         }
         .Input { index, value } => s.cfg.devices[d].profiles[p].rows[index].input = move value
         .Action { index, value } => s.cfg.devices[d].profiles[p].rows[index].action = move value
-        .Setting { index, value } => s.cfg.settings[index] = move value
+        .Preview { setting } => { s.preview = setting; return }
+        .Setting { index, value } => {
+            s.preview = .None
+            if s.cfg.settings[index] != value { save(mut s, .Some((index, move value))) }
+            return
+        }
         .SelectControl { input } => {
             if d == 1 { s.mx_control = move input } else { s.au_control = move input }
             sync_inspector(mut s)

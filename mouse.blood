@@ -265,7 +265,9 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
         let idx = feature(0x2121)?
         let old = request(idx, 1, [])?
         let want_hires: Option<bool> = if smooth_v { .Some(true) } else { c.hi_res }
-        let mode = setting(setting(old[0], 4, c.invert_wheel), 2, want_hires)
+        let mode = setting(old[0], 2, want_hires)
+        let software = std.os.macos() && smooth_v && c.invert_wheel.is_some()
+        if !software { mode = setting(mode, 4, c.invert_wheel) }
         if vertical {
             if (old[0] & 1) != 0 { fail Refused { feature: 0x2121 } }
             m.wheel = idx
@@ -276,6 +278,11 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
                 m.scale = std.num.max(1, caps[0].to_i64())
             }
             m.restore.push(Restore { feature: idx, function: 2, data: [mode] })
+            // Diverted MX4 reports can ignore hardware inversion. Roll away is positive without it.
+            if software {
+                mode = setting(mode, 4, .Some(false))
+                if c.invert_wheel ?? false { m.v_speed = -m.v_speed }
+            }
         }
         request(idx, 2, [if vertical { mode | 1 } else { mode }])?
     }
@@ -284,13 +291,19 @@ priv fn configure_mouse(mut m: Mouse, c: Config, monitor: bool) needs { Native }
     if horizontal || c.invert_thumb.is_some() {
         let idx = feature(0x2150)?
         let old = request(idx, 1, [])?
-        let invert = setting(old[1], 1, c.invert_thumb)
+        let software = std.os.macos() && smooth_h && c.invert_thumb.is_some()
+        let invert = if software { old[1] } else { setting(old[1], 1, c.invert_thumb) }
         if horizontal {
             if old[0] != 0 { fail Refused { feature: 0x2150 } }
             m.thumb = idx
             m.smooth_h = smooth_h
             m.h_speed = (c.thumb_speed ?? 50).to_i64()
             m.restore.push(Restore { feature: idx, function: 2, data: [0, invert] })
+            // Thumb up is negative without hardware inversion, already leftward in Natural.
+            if software {
+                invert = setting(invert, 1, .Some(false))
+                if !(c.invert_thumb ?? false) { m.h_speed = -m.h_speed }
+            }
         }
         request(idx, 2, [if horizontal { 1 } else { old[0] }, invert])?
     }

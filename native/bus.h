@@ -35,7 +35,6 @@ static uint64_t millis(void) {
 static void reset_bus(void) {
     head = tail = 0;
     lost = voice_held = false;
-    watched[0] = 0;
     handle_signals();
 }
 
@@ -88,9 +87,10 @@ void kn_watch(const uint8_t *path, size_t size) {
     checked = millis();
 }
 
+enum { CONFIG_POLL_MS = 150 };
 static bool changed(void) {
     struct stat now;
-    if (!watched[0] || millis() - checked < 1000) return false;
+    if (!watched[0] || millis() - checked < CONFIG_POLL_MS) return false;
     checked = millis();
     if (stat(watched, &now)) return false;
 #ifdef __APPLE__
@@ -116,7 +116,7 @@ int32_t kn_next(uint8_t *packet, size_t size, bool probe, bool asking) {
             struct pollfd input = { .fd = 0, .events = POLLIN };
             if (poll(&input, 1, 0) > 0) return ANSWER;
         }
-        pump(asking ? 150 : 1000);
+        pump(asking || watched[0] ? CONFIG_POLL_MS : 1000);
     }
     if (stopped) return 0;
     if (lost || size != 20) return LOST;

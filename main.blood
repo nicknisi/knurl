@@ -202,6 +202,8 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
     let monitor = mode == "monitor" || mode == "probe"
     if !monitor && !Native.lock(desktop) { return error("manager already running or lock unavailable") }
     defer Native.finish()
+    // Keep watching through device teardown so a second save isn't lost during reload.
+    if !monitor { Native.watch(path) }
     let probe = mode == "probe"
     let skipped = Set.new<str>()
     loop {
@@ -214,8 +216,6 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
         defer Native.close()
         if !Native.start(monitor, devices.au05.is_some(), devices.mx4.is_some(), discover) { return 1 }
         if !monitor {
-            // Watch before a camera shutdown can block on the old worker.
-            Native.watch(path)
             let camera = devices.camera.clone() ?? CameraConfig {}
             let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? "") ?? ""
             let dir = std.path.parent(exe) ?? ""
@@ -284,6 +284,7 @@ priv fn listen(mut profile: Profile, table: Vec<str>, mode: str, path: str, disc
                         if !offers.is_empty() { offer_input(offers[0]) }
                         continue
                     }
+                    Native.watch(path)
                 }
                 if read_config(path, table, discover || desktop) is .Some(updated) {
                     profile = updated
