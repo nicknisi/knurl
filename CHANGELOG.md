@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/nicknisi/knurl/compare/v0.11.0...v0.11.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **camera:** restore live video, repair source IDs and support optional 60 fps ([#28](https://github.com/nicknisi/knurl/issues/28)) ([ee77cf6](https://github.com/nicknisi/knurl/commit/ee77cf65fc97efc2629d42bd7d6fc191cb6393e5))
+
 ## [0.11.0](https://github.com/nicknisi/knurl/compare/v0.10.0...v0.11.0) (2027-01-02)
 
 
