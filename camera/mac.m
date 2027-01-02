@@ -33,7 +33,9 @@ static NSString *hex(NSString *value) {
 }
 
 // AVFoundation doesn't expose the USB serial. Only join the two inventories
-// when exactly one physical device has this vendor/product pair.
+// when exactly one physical device has this vendor/product pair. If a unique
+// USB camera has no serial (such as Insta360 Link 2C), assign a port-independent
+// usb:vid:pid key so moving USB-C/Thunderbolt ports doesn't break saved sources.
 static NSDictionary *serials(void) {
     io_iterator_t iter;
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
@@ -46,9 +48,17 @@ static NSDictionary *serials(void) {
             NSDictionary *p = CFBridgingRelease(properties);
             NSString *model = [NSString stringWithFormat:@"VendorID_%@ ProductID_%@", p[@"idVendor"], p[@"idProduct"]];
             NSString *serial = p[@"USB Serial Number"];
-            if (result[model] || ![serial isKindOfClass:NSString.class] || !serial.length) result[model] = @"";
-            else result[model] = [NSString stringWithFormat:@"usb:%04x:%04x:%@",
-                [p[@"idVendor"] unsignedIntValue], [p[@"idProduct"] unsignedIntValue], hex(serial)];
+            if (result[model]) {
+                result[model] = @"";
+            } else if ([serial isKindOfClass:NSString.class] && serial.length) {
+                result[model] = [NSString stringWithFormat:@"usb:%04x:%04x:%@",
+                    [p[@"idVendor"] unsignedIntValue], [p[@"idProduct"] unsignedIntValue], hex(serial)];
+            } else if (p[@"idVendor"] && p[@"idProduct"]) {
+                result[model] = [NSString stringWithFormat:@"usb:%04x:%04x",
+                    [p[@"idVendor"] unsignedIntValue], [p[@"idProduct"] unsignedIntValue]];
+            } else {
+                result[model] = @"";
+            }
         }
         IOObjectRelease(service);
     }
@@ -64,7 +74,7 @@ static NSDictionary<NSString *, AVCaptureDevice *> *inventory(void) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSMutableSet *duplicates = [NSMutableSet set];
     for (AVCaptureDevice *dev in devices) {
-        if (!dev.connected || !dev.uniqueID.length || dev.transportType == 'virt' ||
+        if (!dev.connected || dev.suspended || !dev.uniqueID.length || dev.transportType == 'virt' ||
             (dev.transportType != 'usb ' && ![dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera])) continue;
         NSString *key = nil;
         NSRange prefix = [dev.modelID rangeOfString:@"VendorID_"];
@@ -763,7 +773,7 @@ bool kn_cam_open(const uint8_t *data, size_t n) {
     @autoreleasepool {
         NSString *key = [[NSString alloc] initWithBytes:data length:n encoding:NSUTF8StringEncoding];
         AVCaptureDevice *physical = inventory()[key];
-        if (!physical || physical.inUseByAnotherApplication) return false;
+        if (!physical || physical.suspended || physical.inUseByAnotherApplication) return false;
         AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
         if (status != AVAuthorizationStatusAuthorized) {
             if (!denied) {
