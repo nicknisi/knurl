@@ -38,6 +38,7 @@ priv struct Editor {
     cam_lut_path: str = ""
     cam_drag_key: str = ""
     cam_drag_val: f64 = 0.0
+    cam_reorder: Option<(u64, u64)> = .None
     cam_uvc_cam_id: str = ""
     cam_uvc: Map<str, UvcRangeReading> = Map.new()
     cam_rev: u64 = 0
@@ -61,7 +62,9 @@ priv enum Msg {
     ToggleCamera
     ToggleFallback
     AddCamera { item: Camera }
-    RaiseCamera { index: u64 }
+    DragCamera { index: u64, event: ui.DragEvent }
+    CancelCameraMove
+    MoveCamera { index: u64, target: u64 }
     DropCamera { index: u64 }
     CamTab { tab: u8 }
     CamPreviewOpen
@@ -234,6 +237,7 @@ priv fn reload(mut s: Editor) needs { std.sys.Fs } {
     let next = start(s.path)
     if next.original != current { return }
     if next.locked { s.disk_warning = "File not loaded: ${next.status}"; return }
+    s.cam_reorder = .None
     for i in 0..DEVICES.len() {
         let old = s.cfg.devices[i]
         let name = old.profiles[old.selected].name
@@ -309,6 +313,7 @@ priv fn persist_camera(mut s: Editor, next_cam: CameraConfig) needs { std.sys.Fs
     temp.commit()?
     s.original = .Some(move text)
     s.cfg.camera = next_cam.clone()
+    s.cam_reorder = .None
     s.cfg.root.insert("camera", "{}")
     s.disk_warning = ""
     s.error = false
@@ -441,15 +446,16 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
     let p = s.cfg.devices[d].selected
     match move msg {
         .Select { device } => {
+            s.cam_reorder = .None
             s.device = device
             s.lighting = false
             s.cameras = false
             sync_inspector(mut s)
             return
         }
-        .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; return }
+        .ShowLights => { s.lighting = true; s.cameras = false; s.recording = false; s.cam_reorder = .None; return }
         .ShowCameras => { s.lighting = false; s.cameras = true; s.recording = false; sync_camera_drafts(mut s); return }
-        .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; sync_camera_drafts(mut s); return }
+        .CamTab { tab } => { s.cam_tab = tab; s.cam_drag_key = ""; s.cam_reorder = .None; sync_camera_drafts(mut s); return }
         .CamPreviewToggle => { s.cam_preview_on = !s.cam_preview_on; return }
         .CamFrameRate { fps } => {
             if s.cam_preview_shared || (s.cfg.camera.fps ?? 30) == fps { return }
@@ -475,11 +481,26 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             save_camera(mut s, next)
             return
         }
-        .RaiseCamera { index } => {
-            let next = s.cfg.camera.clone()
-            if index == 0 || index >= next.sources.len() { return }
-            next.sources.swap(index, index - 1)
-            save_camera(mut s, next)
+        .CancelCameraMove => { s.cam_reorder = .None; return }
+        .DragCamera { index, event } => {
+            let count = s.cfg.camera.sources.len()
+            if event.kind is .Start {
+                s.cam_reorder = .Some((index, index))
+                return
+            }
+            if !(s.cam_reorder is .Some((origin, _)) && origin == index) { return }
+            let target = camera_drop_target(event, index, count)
+            if event.kind is .Move {
+                s.cam_reorder = .Some((index, target ?? index))
+                return
+            }
+            s.cam_reorder = .None
+            if event.kind is .End && target is .Some(at) { move_camera(mut s, index, at) }
+            return
+        }
+        .MoveCamera { index, target } => {
+            s.cam_reorder = .None
+            move_camera(mut s, index, target)
             return
         }
         .ToggleCamera => {

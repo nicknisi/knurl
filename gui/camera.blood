@@ -644,25 +644,74 @@ priv fn camera_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
     }
 }
 
+priv const SOURCE_DIVIDER: f32 = 2.0
+
+priv fn camera_drop_target(event: ui.DragEvent, index: u64, count: u64) -> Option<u64> {
+    let rect = event.rect
+    if event.x < rect.x || event.x > rect.x + rect.w { return .None }
+    let pitch = rect.h + SOURCE_DIVIDER
+    let y = event.y - rect.y + index.to_f32() * pitch
+    if y < 0.0 || y >= count.to_f32() * pitch { return .None }
+    .Some((y / pitch).to_u64())
+}
+
+priv fn move_camera(mut s: Editor, index: u64, target: u64) needs { std.sys.Fs } {
+    let count = s.cfg.camera.sources.len()
+    if index == target || index >= count || target >= count { return }
+    let next = s.cfg.camera.clone()
+    let at = index
+    while at != target {
+        let adjacent = if at < target { at + 1 } else { at - 1 }
+        next.sources.swap(at, adjacent)
+        at = adjacent
+    }
+    save_camera(mut s, next)
+}
+
 priv fn sources_inspector_tab(s: Editor, mut v: ui.View<Msg>) {
     let chosen = s.cfg.camera.sources
+    if s.cam_reorder.is_some() { v.key(.Escape, ui.Mods {}, .CancelCameraMove) }
     insp_section(mut v, "src-order", "Backup priority order") { mut v =>
         if chosen.is_empty() {
             v.text("none", "No external cameras added yet.", v.style(muted()))
         }
-        for i in 0..chosen.len() {
-            let live = has_camera(s.inventory, chosen[i].id)
-            let note = if !s.scanned { "Not checked" } else if live { "Connected" } else { "Disconnected" }
-            if i > 0 { hairline(mut v, "so-l-$i") }
-            v.row("so-$i", ui.Box { h: fixed(46.0), gap: 8.0, align: .Center }) { mut v =>
-                v.label_styled("${i + 1}", v.style(faint()))
-                v.col("w", ui.Box { gap: 1.0 }) { mut v =>
-                    v.label_styled(chosen[i].name, v.style(strong()))
-                    v.label_styled(note, v.style(if live { type_style(11.5, TUSK, ui.FACE_REGULAR) } else { faint() }))
+        let count = chosen.len()
+        if count > 1 { v.text("hint", "Drag cameras to change priority.", v.style(faint())) }
+        v.col("order", ui.Box { gap: 0.0 }) { mut v =>
+            let (origin, target) = s.cam_reorder ?? (count, count)
+            let line = if target > origin { target + 1 } else { target }
+            for i in 0..(count + 1) {
+                let mark = origin != target && i == line
+                let color = if mark { ink(TUSK) } else if i > 0 && i < count { ink(LINE) } else { clear() }
+                v.rect("line-$i", ui.Box { h: fixed(SOURCE_DIVIDER), style: v.style(ui.Style { bg: color }) })
+                if i == count { break }
+                let live = has_camera(s.inventory, chosen[i].id)
+                let note = if !s.scanned { "Not checked" } else if live { "Connected" } else { "Disconnected" }
+                let name = chosen[i].name
+                v.row("so-${chosen[i].id}", ui.Box { h: fixed(52.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.stack("drag", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        if count > 1 {
+                            let st = ui.Style { bg: if i == origin { ink(HOVER) } else { clear() }, hover_bg: ink(RAISED), pressed_bg: ink(HOVER), radius: 6.0, pad: ui.Insets.zero() }
+                            v.button_box("action", "", .Fill, .Fill, v.style(st), .Idle)
+                            v.describe_label("Reorder $name, ${i + 1} of $count, $note. Use Up or Down.")
+                            v.on_drag { ev: ui.DragEvent => .Some(.DragCamera { index: i, event: ev }) }
+                            if i > 0 { v.on_key(.Up, ui.Mods {}, .MoveCamera { index: i, target: i - 1 }) }
+                            if i + 1 < count { v.on_key(.Down, ui.Mods {}, .MoveCamera { index: i, target: i + 1 }) }
+                        }
+                        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            if count > 1 {
+                                v.decorative()
+                                v.system_symbol("grip", "line.3.horizontal", 16.0, 13.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ui.Color.from_rgb(SOFT, 1.0) })
+                            }
+                            v.label_styled("${i + 1}", v.style(faint()))
+                            v.col("w", ui.Box { gap: 1.0 }) { mut v =>
+                                v.label_styled(name, v.style(strong()))
+                                v.label_styled(note, v.style(if live { type_style(11.5, TUSK, ui.FACE_REGULAR) } else { faint() }))
+                            }
+                        }
+                    }
+                    icon_ghost(mut v, "rm", "Remove", "xmark", .DropCamera { index: i })
                 }
-                if i > 0 { icon_ghost(mut v, "up", "Move up", "arrow.up", .RaiseCamera { index: i }) }
-                if i + 1 < chosen.len() { icon_ghost(mut v, "dn", "Move down", "arrow.down", .RaiseCamera { index: i + 1 }) }
-                icon_ghost(mut v, "rm", "Remove", "xmark", .DropCamera { index: i })
             }
         }
     }
