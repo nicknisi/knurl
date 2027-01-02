@@ -6,6 +6,10 @@ namespace knurl
 @std.Json(deny_unknown_fields)
 priv struct Camera { id: str, name: str }
 
+// Discovery metadata only. Never persist the port alias as a second source.
+@derive(std.Json)
+priv struct LiveCamera { id: str, name: str, builtin: bool = false, legacy_id: str = "" }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct UvcConfig {
@@ -169,6 +173,55 @@ priv fn color_problem(c: ColorConfig) -> str {
 }
 
 priv fn camera_fallback_builtin(cfg: CameraConfig) -> bool { cfg.fallback_builtin ?? false }
+
+// A serial-less UVC camera's old mac: key encoded 0x<port><vid><pid>.
+// Only the unique, serial-less usb:vid:pid form can follow a moved port.
+priv fn legacy_usb_model(id: str) -> str {
+    if !id.starts_with("mac:3078") || id.len() < 26 || id.len() > 40 { return "" }
+    let bytes = std.enc.hex_decode_vec(id[4..]) ?? []
+    let uid = std.text.from_utf8(bytes) ?? ""
+    if uid.len() < 11 || !std.enc.is_lower_hex(uid[2..]) { return "" }
+    let n = uid.len()
+    "usb:${uid[n - 8..n - 4]}:${uid[n - 4..]}"
+}
+
+priv fn reconcile_cameras(mut cfg: CameraConfig, live: Vec<LiveCamera>) -> Map<str, str> {
+    let aliases = Map.new<str, str>()
+    for src in cfg.sources {
+        if !src.id.starts_with("mac:") { continue }
+        let model = legacy_usb_model(src.id)
+        let match_id = ""
+        for item in live {
+            if item.id == src.id { match_id = ""; break }
+            if !item.id.starts_with("usb:") || item.legacy_id.is_empty() { continue }
+            if item.legacy_id != src.id && item.id != model { continue }
+            if !match_id.is_empty() { match_id = ""; break }
+            match_id = item.id.clone()
+        }
+        if !match_id.is_empty() { aliases.insert(src.id.clone(), move match_id) }
+    }
+    if aliases.is_empty() { return aliases }
+    let seen = Set.new<str>()
+    let sources = Vec.new<Camera>()
+    for src in cfg.sources {
+        let id = aliases.lookup(src.id) ?? src.id.clone()
+        if id != src.id && !cfg.cameras.contains(id) {
+            if cfg.cameras.remove(src.id) is .Some(profile) { cfg.cameras.insert(id.clone(), move profile) }
+        }
+        if seen.insert(id.clone()) { sources.push(Camera { id, name: src.name.clone() }) }
+    }
+    cfg.sources = move sources
+    let names = cfg.scenes.keys()
+    for name in names {
+        if cfg.scenes.get_view(name) is .Some(scene) && scene.camera is .Some(old) {
+            if aliases.lookup(old) is .Some(id) && cfg.scenes.remove(name) is .Some(updated) {
+                updated.camera = .Some(id)
+                cfg.scenes.insert(name.clone(), move updated)
+            }
+        }
+    }
+    aliases
+}
 
 priv fn camera_problem(cfg: CameraConfig) -> str {
     if cfg.enabled && cfg.sources.is_empty() && !camera_fallback_builtin(cfg) {

@@ -8,6 +8,7 @@ priv extern service CamIpc {
 }
 
 priv extern service GuiPreview {
+    fn inventory_changed() -> bool = "kn_gui_preview_inventory_changed"
     fn start() -> bool = "kn_gui_preview_start"
     fn stop() = "kn_gui_preview_stop"
     fn poll(mut bgra: [u8], mut seq: [u64], mut meta: [u32]) -> i32 = "kn_gui_preview_poll"
@@ -183,7 +184,7 @@ priv fn preview_status_text(s: Editor) -> (str, u32) {
     if s.cam_preview_status == 4u32 { return ("Allow Camera in System Settings", WARN) }
     if s.cam_preview_status == 2u32 {
         let dims = if s.cam_preview_w > 0u32 { "${s.cam_preview_w} x ${s.cam_preview_h} · 30 fps" } else { "30 fps" }
-        if s.cam_preview_black { return ("Black output ($dims) - check Sources or laptop lid", AMBER) }
+        if s.cam_preview_black { return ("Waiting for video", AMBER) }
         if s.cam_preview_shared { return ("Live · $dims (shared)", TUSK) }
         return ("Live · $dims", TUSK)
     }
@@ -220,8 +221,11 @@ priv fn camera_stage_view(s: Editor, mut v: ui.View<Msg>, w: f32, h: f32) {
                     if s.cam_preview_black {
                         v.col("black-wrap", ui.Box { w: fixed(pw), h: fixed(ph), align: .Center, justify: .Center }) { mut v =>
                             v.col("black-hint", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 14.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f16, 0.88)), radius: 10.0, border_w: 1.0, border: ink(LINE) }) }) { mut v =>
-                                v.label_styled("No active camera video", v.style(strong()))
-                                v.text_box("why", "Add a connected camera in Sources, or open your MacBook lid if using FaceTime HD.", fixed(310.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
+                                v.label_styled("Waiting for video", v.style(strong()))
+                                let hint = if !s.scanned { "Checking camera availability..." }
+                                    else if s.inventory.is_empty() { "No available camera. Connect one or open your laptop lid." }
+                                    else { "Knurl Camera is returning black frames. Check the camera status in the Knurl menu." }
+                                v.text_box("why", hint, fixed(310.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..muted() }))
                             }
                         }
                     }

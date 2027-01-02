@@ -116,10 +116,12 @@ int32_t kn_cam_inventory(uint8_t *data, size_t capacity) {
             AVCaptureDevice *dev = devices[key];
             NSString *name = [[dev.localizedName componentsSeparatedByCharactersInSet:
                                 NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
-            BOOL isBuiltin = [dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera];
-            int n = isBuiltin
-                ? snprintf((char *)data + used, capacity - used, "%s\t%s\tbuiltin\n", key.UTF8String, name.UTF8String)
-                : snprintf((char *)data + used, capacity - used, "%s\t%s\n", key.UTF8String, name.UTF8String);
+            NSString *alias = @"";
+            // Studio Displays report BuiltInWideAngleCamera but use USB transport.
+            if (dev.transportType != 'usb ' && [dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera]) alias = @"builtin";
+            else if ([key hasPrefix:@"usb:"]) alias = [@"mac:" stringByAppendingString:hex(dev.uniqueID)];
+            int n = snprintf((char *)data + used, capacity - used, "%s\t%s\t%s\n",
+                             key.UTF8String, name.UTF8String, alias.UTF8String);
             if (n < 0 || (size_t)n >= capacity - used) return -1;
             used += (size_t)n;
         }
@@ -198,7 +200,7 @@ static int requestedFormatIndex(void) {
     return (idx >= 0 && idx < 3) ? idx : 1;
 }
 
-static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targetH) {
+static bool selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targetH) {
     AVCaptureDeviceFormat *bestMeet = nil;
     int64_t bestMeetArea = INT64_MAX;
     double bestMeetRatioDiff = 1e9;
@@ -230,20 +232,31 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
     }
 
     AVCaptureDeviceFormat *chosen = bestMeet ?: bestMax;
-    if (!chosen) return;
+    if (!chosen) return true;
     NSError *err = nil;
-    if ([physical lockForConfiguration:&err]) {
+    if (![physical lockForConfiguration:&err]) {
+        fprintf(stderr, "Knurl Camera: cannot configure capture: %s\n", err.localizedDescription.UTF8String);
+        return false;
+    }
+    @try {
         physical.activeFormat = chosen;
-        CMTime frameDuration = CMTimeMake(1, 30);
         for (AVFrameRateRange *r in chosen.videoSupportedFrameRateRanges) {
             if (r.minFrameRate <= 30.05 && r.maxFrameRate >= 29.95) {
+                // Fixed-rate USB modes can report 30.00 fps but reject exactly 1/30.
+                CMTime frameDuration = CMTimeMaximum(r.minFrameDuration,
+                    CMTimeMinimum(r.maxFrameDuration, CMTimeMake(1, 30)));
                 physical.activeVideoMinFrameDuration = frameDuration;
                 physical.activeVideoMaxFrameDuration = frameDuration;
                 break;
             }
         }
+    } @catch (NSException *exception) {
+        fprintf(stderr, "Knurl Camera: capture format rejected: %s\n", exception.reason.UTF8String);
+        return false;
+    } @finally {
         [physical unlockForConfiguration];
     }
+    return true;
 }
 
 @interface Sender : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate> {
@@ -846,8 +859,9 @@ bool kn_cam_open(const uint8_t *data, size_t n) {
         next.delivery = dispatch_queue_create("knurl.video", DISPATCH_QUEUE_SERIAL);
         [output setSampleBufferDelegate:next queue:next.delivery];
         [session addOutput:output];
-        selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h);
+        bool configured = selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h);
         [session commitConfiguration];
+        if (!configured) return false;
         OSStatus startErr = CMIODeviceStartStream(device, sink);
         if (startErr) {
             fprintf(stderr, "Knurl Camera: start sink stream failed (%d)\n", (int)startErr);

@@ -78,6 +78,10 @@ test: all
 	            -framework CoreImage -framework CoreVideo -framework Vision -framework ImageIO -o "$$tmp/pipeline"; "$$tmp/pipeline"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only camera/preview.m; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only gui/preview_mac.m; \
+	        clang -fobjc-arc -Wall -Wextra -Werror tests/capture.m camera/menu.m camera/uvc.m camera/pipeline.m camera/preview.m \
+	            -framework AppKit -framework AVFoundation -framework CoreMedia -framework CoreMediaIO -framework CoreVideo \
+	            -framework CoreImage -framework ImageIO -framework Vision -framework IOKit -framework SystemExtensions \
+	            -framework QuartzCore -o "$$tmp/capture"; "$$tmp/capture"; \
 	        xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
 	        "$$tmp/frames" ;; \
 	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c gui/preview_stub.c; \

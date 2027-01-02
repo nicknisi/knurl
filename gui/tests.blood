@@ -1,5 +1,28 @@
 namespace knurlgui
 
+test "camera scan repairs stale ports and duplicate sources before Add" {
+    provide { std.sys.MemFs } {
+        let path = "/sources.json"
+        std.sys.write_text(path, r#"{"au05":{"keys":{"voice":"fn"}},"camera":{"enabled":true,"sources":[{"id":"mac:307832303134303030303135626330303030","name":"Display"},{"id":"mac:307832313134303030303135626330303030","name":"Display"},{"id":"usb:2e1a:4c03","name":"Link"},{"id":"mac:307832303131303030303265316134633033","name":"Link"},{"id":"mac:offline","name":"Display"}],"cameras":{"mac:307832303131303030303265316134633033":{"mirror":true}},"scenes":{"desk":{"camera":"mac:307832303134303030303135626330303030"}}}}"#)?
+        let live = r#"[{"id":"usb:05ac:1114:bb","name":"Display","legacy_id":"mac:307832313134303030303135626330303030"},{"id":"usb:05ac:1114:aa","name":"Display","legacy_id":"mac:307832303134303030303135626330303030"},{"id":"usb:2e1a:4c03","name":"Link","legacy_id":"mac:307832313131303030303265316134633033"}]"#
+        let s = start(path)
+        apply_camera_inventory(mut s, live)
+        let disk = start(path).cfg
+        assert disk.camera.sources.len() == 4
+        assert disk.camera.sources[0].id == "usb:05ac:1114:aa"
+        assert disk.camera.sources[1].id == "usb:05ac:1114:bb"
+        assert disk.camera.sources[2].id == "usb:2e1a:4c03"
+        assert disk.camera.sources[3].id == "mac:offline"
+        assert disk.camera.scenes.get_view("desk") is .Some(sc) && sc.camera == .Some("usb:05ac:1114:aa")
+        assert get_cam_settings(disk.camera, "usb:2e1a:4c03").mirror == .Some(true)
+        assert disk.devices[0].profiles[0].rows[0].action == "fn"
+        assert !s.error && s.scanned && s.inventory.len() == 3
+        let saved = s.original.clone()
+        apply_camera_inventory(mut s, live)
+        assert s.original == saved
+    }
+}
+
 test "camera priority persists without dropping offline devices or input bindings" {
     provide { std.sys.MemFs } {
         let path = "/desk.json"
@@ -587,8 +610,9 @@ test "camera fallback, scenes, overlays, background, LUT, color and UVC auto-sav
         assert badge is .Some(b) && b.scale == .Some(0.18) && b.x == .Some(0.78) && b.y == .Some(0.05)
 
         // Upgrading a disconnected legacy port-based mac: entry replaces it in-place
-        update(mut s, .AddCamera { item: Camera { id: "mac:oldport", name: "Elgato Facecam 4K" } })
-        s.inventory = [Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" }]
+        update(mut s, .AddCamera { item: Camera { id: "mac:307832303131303030303066643930303938", name: "Elgato Facecam 4K" } })
+        apply_camera_inventory(mut s, r#"[{"id":"usb:0fd9:0098","name":"Elgato Facecam 4K","legacy_id":"mac:307832313131303030303066643930303938"}]"#)
+        assert has_camera(s.cfg.camera.sources, "usb:0fd9:0098")
         update(mut s, .AddCamera { item: Camera { id: "usb:0fd9:0098", name: "Elgato Facecam 4K" } })
         let disk_up = start(path).cfg
         let elgato_count = 0u64

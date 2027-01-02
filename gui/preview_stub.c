@@ -4,6 +4,7 @@
 #include <string.h>
 
 bool kn_gui_preview_start(void) { return false; }
+bool kn_gui_preview_inventory_changed(void) { return false; }
 void kn_gui_preview_stop(void) {}
 int32_t kn_gui_preview_poll(uint8_t *out_bgra, size_t cap,
                             uint64_t *seq_io, size_t seq_len,

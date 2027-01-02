@@ -16,6 +16,18 @@
 static NSString *const kKnurlVirtualUID = @"E537B72D-8598-4CE1-B75F-413E825DE0D1";
 enum { KN_PREV_W = 640, KN_PREV_H = 360, KN_PREV_BYTES = KN_PREV_W * KN_PREV_H * 4 };
 
+bool kn_gui_preview_inventory_changed(void) {
+    static atomic_bool changed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSString *name in @[AVCaptureDeviceWasConnectedNotification, AVCaptureDeviceWasDisconnectedNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *note) { (void)note; atomic_store(&changed, true); }];
+        }
+    });
+    return atomic_exchange(&changed, false);
+}
+
 // Render src CVPixelBuffer into a top-left origin 640x360 BGRA8 bitmap (for GPU upload_external).
 static bool kn_render_preview_bitmap(CIContext *ctx, CGColorSpaceRef srgb, CVPixelBufferRef src,
                                      uint8_t *dst, size_t dstLen, bool *isBlackOut) {

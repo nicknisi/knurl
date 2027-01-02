@@ -16,6 +16,8 @@ private func verifyBlack(_ buffer: CVPixelBuffer, width: Int, height: Int) {
 
 @main struct FrameTest {
     static func main() throws {
+        precondition(!isKnurlWriter(0))
+        precondition(!isKnurlWriter(getpid()))
         let frames = Frames()
         let t = CMTime(value: 123, timescale: 30)
 

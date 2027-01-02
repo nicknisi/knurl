@@ -1,6 +1,7 @@
 import CoreMediaIO
 import CoreVideo
 import Foundation
+import Security
 
 // These IDs belong to the virtual camera, never to the current USB connection.
 let deviceID = UUID(uuidString: "E537B72D-8598-4CE1-B75F-413E825DE0D1")!
@@ -10,6 +11,28 @@ let demand = CMIOExtensionProperty(rawValue: "4cc_knrq_glob_0000")
 let activeFormatProp = CMIOExtensionProperty(rawValue: "4cc_knrf_glob_0000")
 let readerCountProp = CMIOExtensionProperty(rawValue: "4cc_knrc_glob_0000")
 let duration = CMTime(value: 1, timescale: 30)
+
+// CMIO can omit signingID even for the signed host. Verify the running
+// producer against the extension's own team and the host identifier instead.
+func isKnurlWriter(_ pid: pid_t) -> Bool {
+    guard pid > 0, let task = SecTaskCreateFromSelf(nil),
+          let team = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil) as? String,
+          !team.isEmpty else { return false }
+    let rule = #"anchor apple generic and identifier "com.github.nicknisi.knurl.camera" and certificate leaf[subject.OU] = "\#(team)""#
+    var requirement: SecRequirement?
+    guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+          let requirement else { return false }
+    let attributes = [kSecGuestAttributePid as String: pid, kSecGuestAttributeDynamicCode as String: true] as [String: Any]
+    var guest: SecCode?
+    let lookup = SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &guest)
+    guard lookup == errSecSuccess, let guest else {
+        NSLog("Knurl Camera: cannot identify writer %d (%d)", pid, lookup)
+        return false
+    }
+    let status = SecCodeCheckValidity(guest, [], requirement)
+    if status != errSecSuccess { NSLog("Knurl Camera: rejected writer %d (%d)", pid, status) }
+    return status == errSecSuccess
+}
 
 final class Frames {
     static let resolutions: [(width: Int, height: Int)] = [
@@ -113,7 +136,7 @@ final class Port: NSObject, CMIOExtensionStreamSource {
         }
     }
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {
-        output || client.signingID == "com.github.nicknisi.knurl.camera"
+        output || isKnurlWriter(client.pid)
     }
     func startStream() throws {
         if output { camera.start() }
