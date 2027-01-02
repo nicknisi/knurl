@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/nicknisi/knurl/compare/v0.10.0...v0.11.0) (2027-01-02)
+
+
+### Features
+
+* **camera:** embed live preview in Settings, redesign Scene Studio and fix clamshell/USB IDs ([#25](https://github.com/nicknisi/knurl/issues/25)) ([7331004](https://github.com/nicknisi/knurl/commit/7331004bd13ddf76e7b6e73d256a99dcf9e9b442))
+
+
+### Bug Fixes
+
+* **camera:** pass CMIO sink queue callback and use per-device USB serials ([#27](https://github.com/nicknisi/knurl/issues/27)) ([5b81b8f](https://github.com/nicknisi/knurl/commit/5b81b8f4d04a7db05eeb080553a2e88f48e1214e))
+
 ## [0.10.0](https://github.com/nicknisi/knurl/compare/v0.9.1...v0.10.0) (2027-01-02)
 
 
