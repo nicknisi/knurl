@@ -30,18 +30,72 @@ priv fn nav_item(s: Editor, mut v: ui.View<Msg>, key: str, label: str, icon: u64
     }
 }
 
+priv fn sidebar_action(mut v: ui.View<Msg>, key: str, label: str, primary: bool, move msg: Msg) {
+    let st = ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(10.0, 6.0),
+        bg: ink(if primary { TUSK } else { PLATE }),
+        color: ink(if primary { TUSK_INK } else { SOFT }),
+        hover_bg: ink(if primary { TUSK_HI } else { RAISED }),
+        hover_color: ink(if primary { TUSK_INK } else { TEXT }),
+        pressed_bg: ink(if primary { TUSK_HI } else { HOVER }),
+        font: ui.Font { face: ui.FACE_MEDIUM, size_pt: 12.0, align: .Center }
+    }
+    v.button_box(key, label, .Fill, fixed(28.0), v.style(st), move msg)
+}
+
+priv fn update_footer(s: Editor, mut v: ui.View<Msg>) {
+    hairline(mut v, "upd-line")
+    v.col("upd-box", ui.Box { gap: 6.0, pad: ui.Insets { left: 4.0, top: 10.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("upd-ver", "Knurl ${s.app_version}", .Fill, .Hug, v.style(faint()))
+        if s.upd_state == 1u8 || s.upd_state == 4u8 || s.upd_state == 5u8 {
+            v.text_box("upd-msg", s.upd_note, .Fill, .Hug, v.style(muted()))
+            v.describe_live_polite()
+            return
+        }
+        if s.upd_state == 2u8 {
+            v.text_box("upd-msg", s.upd_note, .Fill, .Hug, v.style(muted()))
+            v.describe_live_polite()
+        } else if s.upd_state == 3u8 {
+            v.text_box("upd-avail", "Knurl ${s.upd_latest} available", .Fill, .Hug, v.style(strong()))
+            v.describe_live_polite()
+            if !s.upd_can_install && !s.upd_note.is_empty() {
+                v.text_box("upd-hint", s.upd_note, .Fill, .Hug, v.style(faint()))
+            }
+            if s.upd_can_install {
+                sidebar_action(mut v, "upd-install", "Install & Restart", true, .UpdateInstall)
+            }
+            if !s.upd_url.is_empty() {
+                sidebar_action(mut v, "upd-notes", if s.upd_can_install { "Release notes" } else { "View release" }, !s.upd_can_install, .UpdateOpenUrl)
+            }
+            if !s.upd_can_install {
+                sidebar_action(mut v, "upd-recheck", "Check again", false, .UpdateCheck)
+            }
+            return
+        } else if s.upd_state == 6u8 && !s.upd_note.is_empty() {
+            v.text_box("upd-err", s.upd_note, .Fill, .Hug, v.style(type_style(11.5, WARN, ui.FACE_REGULAR)))
+            v.describe_live_polite()
+        }
+        sidebar_action(mut v, "upd-check", "Check for updates", false, .UpdateCheck)
+    }
+}
+
 priv fn sidebar(s: Editor, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: ink(SIDE) })
     v.col("sidebar", ui.Box { w: fixed(SIDEBAR_W), h: .Fill, gap: 3.0, style: st, pad: ui.Insets { left: 10.0, top: top_pad() + 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
         v.row("brand", ui.Box { pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 20.0 } }) { mut v =>
             artwork(s, mut v, "logo", ART_LOGO, 110.0, 39.0, 1.0)
         }
-        if s.locked { return }
-        let inputs = !s.lighting && !s.cameras
-        nav_item(s, mut v, "au", "AU05 Vibe Key", 0, inputs && s.device == 0, .Select { device: 0 })
-        nav_item(s, mut v, "mx", "MX Master 4", 1, inputs && s.device == 1, .Select { device: 1 })
-        nav_item(s, mut v, "lights", "Key Lights", 2, s.lighting, .ShowLights)
-        nav_item(s, mut v, "camera", "Camera", 3, s.cameras, .ShowCameras)
+        if !s.locked {
+            let inputs = !s.lighting && !s.cameras
+            nav_item(s, mut v, "au", "AU05 Vibe Key", 0, inputs && s.device == 0, .Select { device: 0 })
+            nav_item(s, mut v, "mx", "MX Master 4", 1, inputs && s.device == 1, .Select { device: 1 })
+            nav_item(s, mut v, "lights", "Key Lights", 2, s.lighting, .ShowLights)
+            nav_item(s, mut v, "camera", "Camera", 3, s.cameras, .ShowCameras)
+        }
+        if std.os.macos() && !s.app_version.is_empty() {
+            v.spacer("fill", fixed(1.0), .Fill)
+            update_footer(s, mut v)
+        }
     }
 }
 
@@ -219,8 +273,76 @@ priv fn ensure_overlay_aspects(mut state: Editor) needs { GuiPreview } {
     for p in missing { cache_overlay_aspect(mut state, p) }
 }
 
+priv extern service GuiUpdate {
+    fn version(mut out: [u8]) -> i32 = "kn_gui_update_version"
+    fn start(install: bool) -> bool = "kn_gui_update_start"
+    fn poll(mut out: [u8]) -> i32 = "kn_gui_update_poll"
+    fn open_url(url: [u8]) -> bool = "kn_gui_update_open_url"
+    fn relaunch(config: [u8]) -> bool = "kn_gui_update_relaunch"
+}
+
+priv fn read_app_version() -> str needs { GuiUpdate } {
+    let out = Vec.filled<u8>(64, 0u8)
+    let n = GuiUpdate.version(mut out)
+    if n <= 0 || n.to_u64() >= out.len() { return "" }
+    std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+}
+
 priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-    needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc, GuiPreview } {
+    needs { std.sys.Fs, std.sys.Process, LightJob, CamIpc, GuiPreview, GuiUpdate } {
+    if msg is .UpdateCheck {
+        if state.upd_state == 1u8 || state.upd_state == 4u8 || state.upd_quit { return cmds }
+        if GuiUpdate.start(false) {
+            state.upd_state = 1u8
+            state.upd_note = "Checking for updates..."
+            cmds.after(std.time.millis(100), .UpdatePoll)
+        } else {
+            state.upd_state = 6u8
+            state.upd_note = "Updates require Knurl.app"
+        }
+        return cmds
+    }
+    if msg is .UpdateInstall {
+        if state.upd_state == 1u8 || state.upd_state == 4u8 || state.upd_quit { return cmds }
+        if state.dirty {
+            state.error = true
+            state.status = "Save your changes before installing the update"
+            return cmds
+        }
+        if GuiUpdate.start(true) {
+            state.upd_state = 4u8
+            state.upd_note = "Installing ${state.upd_latest}..."
+            cmds.after(std.time.millis(100), .UpdatePoll)
+        } else {
+            state.upd_state = 6u8
+            state.upd_note = "Could not start update installer"
+        }
+        return cmds
+    }
+    if msg is .UpdatePoll {
+        if state.upd_state != 1u8 && state.upd_state != 4u8 { return cmds }
+        let buf = Vec.filled<u8>(16384, 0u8)
+        let n = GuiUpdate.poll(mut buf)
+        if n == 0 {
+            cmds.after(std.time.millis(100), .UpdatePoll)
+            return cmds
+        }
+        let was_install = state.upd_state == 4u8
+        let raw = if n > 0 { std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? "" } else { "" }
+        if apply_update_reply(mut state, raw, was_install) {
+            if GuiUpdate.relaunch(state.path) {
+                state.upd_quit = true
+            } else {
+                state.upd_note = "Installed. Restart Knurl to apply."
+                state.status = "Update installed. Restart Knurl to apply."
+            }
+        }
+        return cmds
+    }
+    if msg is .UpdateOpenUrl {
+        if !state.upd_url.is_empty() { let _ = GuiUpdate.open_url(state.upd_url) }
+        return cmds
+    }
     if msg is .CheckFile {
         let revision = state.revision
         reload(mut state)
@@ -316,10 +438,11 @@ priv fn handle_message(mut state: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, GuiPreview, DeviceAssets, ScrollPreferences } {
+    provide { std.sys.Host, ui.WindowHost, LightJob, CamIpc, GuiPreview, GuiUpdate, DeviceAssets, ScrollPreferences } {
         let s = start(config_path())
         ensure_overlay_aspects(mut s)
         s.native_natural = ScrollPreferences.natural()
+        s.app_version = read_app_version()
         let arg1 = std.os.args().get_cloned(1) ?? ""
         let open_camera = !s.locked && (s.cameras || arg1 == "camera" || arg1 == "camera:scene" || arg1 == "camera:camera" || arg1 == "camera:sources")
         let sh = ui.Window.open(1280.0, 860.0, "Knurl", .Dark, ui.SurfaceMode.Standard { min_w_pt: 1060.0, min_h_pt: 600.0 })
@@ -396,6 +519,7 @@ pub fn main() -> u8 {
             if !sh.poll_inputs_with(16u64, mut events, mut scene, mut s, ui.OutlineText {}, draw, handle_message) {
                 break
             }
+            if s.upd_quit { break }
         }
         0u8
     }

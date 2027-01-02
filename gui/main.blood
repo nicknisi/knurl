@@ -84,6 +84,13 @@ priv struct Editor {
     cam_preview_shared: bool = false
     cam_preview_mask: u32 = 0u32
     cam_preview_black: bool = false
+    app_version: str = ""
+    upd_state: u8 = 0u8
+    upd_latest: str = ""
+    upd_url: str = ""
+    upd_can_install: bool = false
+    upd_note: str = ""
+    upd_quit: bool = false
 }
 
 priv enum Msg {
@@ -179,7 +186,67 @@ priv enum Msg {
     RenameCustomAu { old_input: str, new_input: str }
     Validate
     Save
+    UpdateCheck
+    UpdateInstall
+    UpdatePoll
+    UpdateOpenUrl
     Idle
+}
+
+@derive(std.Json)
+priv struct UpdateReply {
+    status: str = ""
+    current: str = ""
+    latest: str = ""
+    url: str = ""
+    can_install: bool = false
+    message: str = ""
+}
+
+priv fn apply_update_reply(mut s: Editor, raw: str, was_install: bool) -> bool {
+    let parsed: Option<UpdateReply> = try std.json.decode<UpdateReply>(raw)
+    let .Some(reply) = parsed else {
+        s.upd_state = 6u8
+        s.upd_note = if was_install { "Update install failed" } else { "Update check failed" }
+        return false
+    }
+    if reply.status == "up_to_date" {
+        s.upd_state = 2u8
+        s.upd_latest = ""
+        s.upd_url = reply.url
+        s.upd_can_install = false
+        s.upd_note = if reply.message.is_empty() { "Up to date" } else { reply.message }
+        return false
+    }
+    if reply.status == "available" {
+        s.upd_state = 3u8
+        s.upd_latest = reply.latest
+        s.upd_url = reply.url
+        s.upd_can_install = reply.can_install
+        s.upd_note = reply.message
+        return false
+    }
+    if reply.status == "installed" {
+        s.upd_state = 5u8
+        s.upd_latest = reply.latest
+        s.upd_can_install = false
+        if s.dirty {
+            s.upd_note = "Installed. Save and restart Knurl."
+            s.status = "Update installed. Save and restart Knurl."
+            s.error = false
+            return false
+        }
+        s.upd_note = "Restarting Knurl..."
+        return true
+    }
+    s.upd_state = 6u8
+    s.upd_note = if reply.message.is_empty() {
+        if was_install { "Update install failed" } else { "Update check failed" }
+    } else { reply.message }
+    if !reply.latest.is_empty() { s.upd_latest = reply.latest }
+    if !reply.url.is_empty() { s.upd_url = reply.url }
+    s.upd_can_install = reply.can_install
+    false
 }
 
 priv fn config_path() -> str needs { std.sys.Env } {
@@ -1165,7 +1232,7 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
             s.panel.states.remove(name)
             choose_light(mut s.panel, "all")
         }
-        .Request { .. } | .Poll | .CheckFile | .Idle => return
+        .Request { .. } | .Poll | .CheckFile | .UpdateCheck | .UpdateInstall | .UpdatePoll | .UpdateOpenUrl | .Idle => return
         .Open { index } => { s.cfg.devices[d].selected = index; sync_inspector(mut s); return }
         .Validate => {
             let why = problem(s.cfg)

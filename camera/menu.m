@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import "update.h"
 
 // Same path as brand/menu.svg. Embedded because Homebrew builds its app from bare executables.
 static const char NARWHAL[] =
@@ -35,13 +36,34 @@ static const char NARWHAL[] =
 // Keep the editor and the video session out of the menu process.
 @interface KnurlMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property NSStatusItem *item;
-@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager, *restart, *version, *scenesItem, *overlaysItem;
+@property NSMenuItem *au, *mx, *camera, *lights, *login, *manager, *restart, *updateItem, *version, *scenesItem, *overlaysItem;
 @property NSMenu *sceneMenu, *overlayMenu;
-@property NSString *bin, *config, *runningBuild;
+@property NSString *bin, *bundlePath, *config, *runningBuild, *runningVersion;
 @property NSTask *session, *editor, *extTask, *previewTask;
 @property NSMutableData *pending, *errPending;
-@property BOOL restarting;
+@property BOOL restarting, updating, reopenSettings;
 @end
+
+static NSString *const kKnurlRelaunchNotification = @"com.github.nicknisi.knurl.relaunch";
+
+static BOOL kn_menu_should_open_settings(NSArray<NSString *> *args) {
+    return !(args.count == 3 && [args[1] isEqual:@"menu"]);
+}
+
+static NSString *kn_menu_config_arg(NSArray<NSString *> *args, NSString *fallback) {
+    if (args.count == 3 && ([args[1] isEqual:@"menu"] || [args[1] isEqual:@"menu-settings"])) {
+        return args[2];
+    }
+    return fallback;
+}
+
+static void activateRunningApp(NSRunningApplication *app) {
+    if (!app) return;
+    if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:app];
+    }
+    [app activateWithOptions:NSApplicationActivateAllWindows];
+}
 
 static NSString *buildLabel(NSDictionary *info) {
     NSString *version = info[@"CFBundleShortVersionString"];
@@ -186,28 +208,40 @@ static NSString *buildLabel(NSDictionary *info) {
     self.restart.title = !installed ? @"Restart unavailable: app missing" :
         [installed isEqual:self.runningBuild] ? @"Restart Knurl" :
         [NSString stringWithFormat:@"Restart into Knurl %@", installed];
-    self.restart.enabled = installed != nil && !self.restarting;
+    self.restart.enabled = installed != nil && !self.restarting && !self.updating;
+    self.updateItem.enabled = !self.restarting && !self.updating;
     [self refreshCameraMenus];
 }
 
 - (void)relaunch {
     NSWorkspaceOpenConfiguration *options = NSWorkspaceOpenConfiguration.configuration;
     options.createsNewApplicationInstance = YES;
-    options.arguments = @[@"menu", self.config];
+    options.arguments = @[self.reopenSettings ? @"menu-settings" : @"menu", self.config];
     NSURL *url = [NSURL fileURLWithPath:self.bin.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:options
         completionHandler:^(NSRunningApplication *app, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (app) { [NSApp terminate:nil]; return; }
                 self.restarting = NO;
+                self.reopenSettings = NO;
                 self.item.button.enabled = YES;
                 [self alert:@"Knurl couldn't restart" message:error.localizedDescription ?: @"Check the installed app, then try Start Manager."];
             });
         }];
 }
 
+- (void)beginRestart {
+    self.restarting = YES;
+    self.item.button.enabled = NO;
+    if (self.previewTask.running) [self.previewTask terminate];
+    // The manager restores the wheels and releases its lock before the next launch.
+    if (!self.session) [self relaunch];
+    else if (self.session.running) [self.session terminate];
+}
+
 - (void)restartKnurl:(id)sender {
-    if (self.restarting) return;
+    (void)sender;
+    if (self.restarting || self.updating) return;
     if (self.editor.running || self.extTask.running) {
         [self alert:@"Before restarting Knurl" message:self.editor.running ?
             @"Save any edits and close Settings, then restart Knurl." :
@@ -218,11 +252,84 @@ static NSString *buildLabel(NSDictionary *info) {
         [self alert:@"Knurl app not found" message:@"Reinstall Knurl, then reopen it. Your settings are stored separately."];
         return;
     }
-    self.restarting = YES;
-    self.item.button.enabled = NO;
-    // The manager restores the wheels and releases its lock before the next launch.
-    if (!self.session) [self relaunch];
-    else if (self.session.running) [self.session terminate];
+    self.reopenSettings = NO;
+    [self beginRestart];
+}
+
+- (void)handleUpdateRelaunch:(NSNotification *)note {
+    (void)note;
+    if (self.restarting || self.updating || self.extTask.running) return;
+    NSString *installed = [self installedBuild];
+    if (!installed || [installed isEqual:self.runningBuild]) return;
+    self.reopenSettings = YES;
+    [self beginRestart];
+}
+
+- (void)checkForUpdates:(id)sender {
+    (void)sender;
+    if (self.updating || self.restarting) return;
+    self.updating = YES;
+    self.updateItem.enabled = NO;
+    self.updateItem.title = @"Checking for Updates…";
+    NSString *appPath = self.bundlePath.length ? self.bundlePath :
+        self.bin.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    kn_update_check(appPath, self.runningVersion, ^(KnUpdateInfo *info) {
+        self.updating = NO;
+        self.updateItem.enabled = YES;
+        self.updateItem.title = @"Check for Updates…";
+        if (info.status == KnUpdateStatusError) {
+            [self alert:@"Update check failed" message:info.message ?: @"Could not check for updates."];
+            return;
+        }
+        if (info.status == KnUpdateStatusUpToDate) {
+            [self alert:@"Knurl is up to date" message:info.message ?: @"You're on the latest version."];
+            return;
+        }
+        NSAlert *prompt = [NSAlert new];
+        prompt.messageText = [NSString stringWithFormat:@"Knurl %@ is available", info.latestVersion ?: @""];
+        if (info.canInstall) {
+            prompt.informativeText = [NSString stringWithFormat:@"You're running Knurl %@. Install the update and restart Knurl?", info.currentVersion ?: self.runningBuild];
+            [prompt addButtonWithTitle:@"Install and Restart"];
+            [prompt addButtonWithTitle:@"Release Notes"];
+            [prompt addButtonWithTitle:@"Later"];
+        } else {
+            prompt.informativeText = [NSString stringWithFormat:@"You're running Knurl %@.\n\n%@",
+                info.currentVersion ?: self.runningBuild, info.message ?: @"Download the latest release from GitHub."];
+            [prompt addButtonWithTitle:@"Open Release Page"];
+            [prompt addButtonWithTitle:@"Later"];
+        }
+        [NSApp activate];
+        NSModalResponse resp = [prompt runModal];
+        if (info.canInstall) {
+            if (resp == NSAlertSecondButtonReturn && info.releaseURL.length) {
+                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:info.releaseURL]];
+                return;
+            }
+            if (resp != NSAlertFirstButtonReturn) return;
+            if (self.editor.running || self.extTask.running) {
+                [self alert:@"Before updating Knurl" message:self.editor.running ?
+                    @"Save any edits and close Settings, then check for updates again." :
+                    @"Finish camera extension setup before updating Knurl."];
+                return;
+            }
+            self.updating = YES;
+            self.updateItem.enabled = NO;
+            self.updateItem.title = [NSString stringWithFormat:@"Installing Knurl %@…", info.latestVersion ?: @""];
+            kn_update_install(appPath, info, ^(BOOL ok, NSString *errMsg) {
+                self.updating = NO;
+                self.updateItem.enabled = YES;
+                self.updateItem.title = @"Check for Updates…";
+                if (!ok) {
+                    [self alert:@"Update failed" message:errMsg ?: @"Could not install the update."];
+                    return;
+                }
+                self.reopenSettings = NO;
+                [self beginRestart];
+            });
+        } else if (resp == NSAlertFirstButtonReturn && info.releaseURL.length) {
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:info.releaseURL]];
+        }
+    });
 }
 
 - (void)start {
@@ -286,14 +393,35 @@ static NSString *buildLabel(NSDictionary *info) {
 
 - (void)settings:(NSMenuItem *)item {
     if (self.editor.running) {
-        [[NSRunningApplication runningApplicationWithProcessIdentifier:self.editor.processIdentifier]
-            activateWithOptions:NSApplicationActivateAllWindows];
+        activateRunningApp([NSRunningApplication runningApplicationWithProcessIdentifier:self.editor.processIdentifier]);
         return;
+    }
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+    if (bundleID.length && self.bin.length) {
+        NSString *guiPath = [[self.bin stringByAppendingPathComponent:@"knurl-gui"] stringByResolvingSymlinksInPath];
+        for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleID]) {
+            if ([app.executableURL.path.stringByResolvingSymlinksInPath isEqualToString:guiPath]) {
+                activateRunningApp(app);
+                return;
+            }
+        }
     }
     NSArray *args = item.tag == 1 ? @[self.config, @"camera"] : @[self.config];
     self.editor = [self task:@"knurl-gui" args:args];
     NSError *error = nil;
-    if (![self.editor launchAndReturnError:&error]) [self alert:@"Settings unavailable" message:error.localizedDescription];
+    if (![self.editor launchAndReturnError:&error]) {
+        [self alert:@"Settings unavailable" message:error.localizedDescription];
+        return;
+    }
+    if (@available(macOS 14.0, *)) {
+        if (bundleID.length) [NSApp yieldActivationToApplicationWithBundleIdentifier:bundleID];
+    }
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender; (void)flag;
+    if (!self.restarting) [self settings:nil];
+    return NO;
 }
 
 - (void)previewCamera:(id)sender {
@@ -388,12 +516,14 @@ static NSString *buildLabel(NSDictionary *info) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
     self.bin = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
+    self.bundlePath = self.bin.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath;
     NSArray *args = NSProcessInfo.processInfo.arguments;
     NSString *base = NSProcessInfo.processInfo.environment[@"XDG_CONFIG_HOME"];
     if (!base.isAbsolutePath) base = [NSHomeDirectory() stringByAppendingPathComponent:@".config"];
-    self.config = args.count == 3 && [args[1] isEqual:@"menu"] ? args[2] :
-        [base stringByAppendingPathComponent:@"knurl/config.json"];
+    self.config = kn_menu_config_arg(args, [base stringByAppendingPathComponent:@"knurl/config.json"]);
+    BOOL openSettingsOnLaunch = kn_menu_should_open_settings(args);
     self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSImage *icon = [[NSImage alloc] initWithData:[NSData dataWithBytes:NARWHAL length:sizeof(NARWHAL) - 1]];
     icon.size = NSMakeSize(18, 18);
@@ -404,6 +534,7 @@ static NSString *buildLabel(NSDictionary *info) {
     self.item.menu = [NSMenu new];
     self.item.menu.autoenablesItems = NO;
     self.runningBuild = buildLabel(NSBundle.mainBundle.infoDictionary) ?: @"unknown";
+    self.runningVersion = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"";
     self.version = [self add:@"" action:NULL];
     self.au = [self add:@"AU05: inactive" action:NULL];
     self.mx = [self add:@"MX Master 4: inactive" action:NULL];
@@ -426,6 +557,7 @@ static NSString *buildLabel(NSDictionary *info) {
     [self.item.menu addItem:NSMenuItem.separatorItem];
     [self add:@"Open Settings…" action:@selector(settings:)].keyEquivalent = @",";
     self.manager = [self add:@"Start Manager" action:@selector(toggleManager:)];
+    self.updateItem = [self add:@"Check for Updates…" action:@selector(checkForUpdates:)];
     self.restart = [self add:@"Restart Knurl" action:@selector(restartKnurl:)];
     self.item.menu.delegate = self;
     [self menuNeedsUpdate:self.item.menu];
@@ -437,12 +569,18 @@ static NSString *buildLabel(NSDictionary *info) {
     }];
     [self.item.menu addItem:NSMenuItem.separatorItem];
     [self add:@"Quit Knurl" action:@selector(quit:)].keyEquivalent = @"q";
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self
+                                                      selector:@selector(handleUpdateRelaunch:)
+                                                          name:kKnurlRelaunchNotification
+                                                        object:self.bundlePath];
     [self start];
+    if (openSettingsOnLaunch) [self settings:nil];
 }
 
-- (void)quit:(id)sender { [NSApp terminate:nil]; }
+- (void)quit:(id)sender { (void)sender; [NSApp terminate:nil]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     if (self.session.running) [self.session terminate];
     if (self.extTask.running) [self.extTask terminate];
     if (self.previewTask.running) [self.previewTask terminate];

@@ -23,3 +23,8 @@ bool kn_gui_preview_image_size(const uint8_t *path, size_t n, uint32_t *wh_out, 
     if (wh_out && wh_len >= 2) { wh_out[0] = 0; wh_out[1] = 0; }
     return false;
 }
+int32_t kn_gui_update_version(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+bool kn_gui_update_start(bool install) { (void)install; return false; }
+int32_t kn_gui_update_poll(uint8_t *out, size_t cap) { (void)out; (void)cap; return -1; }
+bool kn_gui_update_open_url(const uint8_t *url, size_t n) { (void)url; (void)n; return false; }
+bool kn_gui_update_relaunch(const uint8_t *config, size_t n) { (void)config; (void)n; return false; }

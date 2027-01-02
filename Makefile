@@ -72,17 +72,18 @@ test: all
 	case "$$(uname)" in \
 	  Darwin) clang -Wall -Wextra -Werror tests/fn.m native/job.c -framework AppKit -framework CoreAudio \
 	            -framework IOKit -framework CoreGraphics -o "$$tmp/fn"; "$$tmp/fn"; \
-	        clang -fobjc-arc -Wall -Wextra -Werror tests/menu.m -framework AppKit -o "$$tmp/menu"; "$$tmp/menu" "$$tmp"; \
+	        clang -fobjc-arc -Wall -Wextra -Werror tests/menu.m camera/update.m -framework AppKit -framework Security -o "$$tmp/menu"; "$$tmp/menu" "$$tmp"; \
+	        clang -fobjc-arc -Wall -Wextra -Werror tests/update.m camera/update.m -framework Foundation -framework Security -o "$$tmp/update"; "$$tmp/update" "$$tmp"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror camera/uvc.m tests/uvc.m -framework Foundation -framework IOKit -o "$$tmp/uvc"; "$$tmp/uvc"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror camera/pipeline.m tests/pipeline.m -framework Foundation -framework AppKit \
 	            -framework CoreImage -framework CoreVideo -framework Vision -framework ImageIO -o "$$tmp/pipeline"; "$$tmp/pipeline"; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only camera/preview.m; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only gui/preview_mac.m; \
 	        clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only tests/cadence.m; \
-	        clang -fobjc-arc -Wall -Wextra -Werror tests/capture.m camera/menu.m camera/uvc.m camera/pipeline.m camera/preview.m \
+	        clang -fobjc-arc -Wall -Wextra -Werror tests/capture.m camera/menu.m camera/update.m camera/uvc.m camera/pipeline.m camera/preview.m \
 	            -framework AppKit -framework AVFoundation -framework CoreMedia -framework CoreMediaIO -framework CoreVideo \
 	            -framework CoreImage -framework ImageIO -framework Vision -framework IOKit -framework SystemExtensions \
-	            -framework QuartzCore -o "$$tmp/capture"; "$$tmp/capture"; \
+	            -framework QuartzCore -framework Security -o "$$tmp/capture"; "$$tmp/capture"; \
 	        xcrun swiftc -swift-version 5 -parse-as-library -D KNURL_TEST camera/macos/Extension.swift tests/frames.swift -o "$$tmp/frames"; \
 	        "$$tmp/frames" ;; \
 	  Linux) clang -Wall -Wextra -Werror -fsyntax-only native/linux.c gui/preview_stub.c; \
