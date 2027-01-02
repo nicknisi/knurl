@@ -71,7 +71,7 @@ Pull request builds never receive signing secrets.
 
 ## Website deployment
 
-The website and documentation live in `site/` (Astro + Starlight) and deploy automatically to **Cloudflare Pages** at `https://knurl.nisi.dev` on pushes to `main` via `.github/workflows/ci.yml`.
+The website and documentation live in `site/` (Astro + Starlight) and deploy automatically to **Cloudflare Workers Static Assets** at `https://knurl.nisi.dev` on pushes to `main` via `.github/workflows/ci.yml` and `site/wrangler.jsonc`.
 
 Build locally with:
 
@@ -81,16 +81,13 @@ npm ci
 npm run build
 ```
 
-`site/public/_headers` configures Cloudflare Pages to serve `/install.sh` as `text/plain; charset=utf-8`.
+`site/public/_headers` configures Cloudflare Static Assets to serve `/install.sh` as `text/plain; charset=utf-8`.
 
-### One-time Cloudflare Pages setup
+### One-time Cloudflare setup
 
-1. In Cloudflare Dashboard, create a **Pages** project (Direct Upload) named `knurl` (or another name and set the GitHub Actions variable `CLOUDFLARE_PAGES_PROJECT`).
-2. Under that Pages project's **Custom domains**, add `knurl.nisi.dev`.
-3. In your DNS provider for `nisi.dev` (currently Namecheap), add a `CNAME` record for host `knurl` pointing to `<project>.pages.dev` (for example, `knurl.pages.dev`).
-4. In GitHub repository **Settings > Secrets and variables > Actions**, add:
-   - Secret `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Cloudflare Pages: Edit** permission)
-   - Secret or variable `CLOUDFLARE_ACCOUNT_ID` (your Cloudflare Account ID)
-   - Optional variable `CLOUDFLARE_PAGES_PROJECT` (defaults to `knurl`)
+Once `nisi.dev` is active as a Cloudflare zone, add these credentials in GitHub repository **Settings > Secrets and variables > Actions**:
 
-Pull request jobs build and validate `site/` without accessing Cloudflare credentials. Once the secrets are set, every push to `main` (or manual workflow run) deploys `site/dist/` automatically.
+- Secret `CLOUDFLARE_API_TOKEN` - API token based on Cloudflare's **Edit Cloudflare Workers** template (Workers Scripts: Edit, Workers Routes: Edit, and DNS: Edit for `nisi.dev`).
+- Secret or variable `CLOUDFLARE_ACCOUNT_ID` - Your Cloudflare Account ID.
+
+No manual dashboard project or DNS record is required: the first `wrangler deploy` automatically creates `knurl-site`, uploads `site/dist/`, and provisions `knurl.nisi.dev` with TLS. Pull request jobs build and validate `site/` without accessing Cloudflare secrets.

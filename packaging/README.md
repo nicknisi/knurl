@@ -22,14 +22,13 @@ Set the variable `KNURL_SIGNED_APP=true` **last**. Preserve the `chore(main): re
 
 The GitHub release includes the pacman package, `PKGBUILD` and `SRCINFO` even without AUR access. Confirm that you control `knurl-bin` on the AUR and that the repository is dedicated to the generated recipe before enabling sync. Set the `AUR_SSH_KEY` secret to a dedicated private key registered with that account, and `AUR_KNOWN_HOSTS` to a verified OpenSSH host entry for `aur.archlinux.org`. Set the variable `KNURL_PUBLISH_AUR=true` last. The workflow pushes the recipe and `.SRCINFO` without force only after the corresponding GitHub artifacts are public.
 
-## Website (Cloudflare Pages)
+## Website (Cloudflare Workers Static Assets)
 
-Pushes to `main` (and manual runs on `main`) deploy `site/dist` to Cloudflare Pages at `https://knurl.nisi.dev` when Cloudflare credentials are configured:
+Pushes to `main` (and manual runs on `main`) deploy `site/dist` via `site/wrangler.jsonc` to Cloudflare Workers Static Assets at `https://knurl.nisi.dev` when Cloudflare credentials are configured:
 
 | Visibility | Names | Values |
 | --- | --- | --- |
-| Secret | `CLOUDFLARE_API_TOKEN` | API token with **Cloudflare Pages: Edit** permission |
+| Secret | `CLOUDFLARE_API_TOKEN` | API token using the **Edit Cloudflare Workers** template (Workers Scripts: Edit, Zone DNS: Edit, Workers Routes: Edit for `nisi.dev`) |
 | Secret or Variable | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
-| Variable (optional) | `CLOUDFLARE_PAGES_PROJECT` | Pages project name (defaults to `knurl`) |
 
-Create the Direct Upload Pages project in Cloudflare, add `knurl.nisi.dev` under its **Custom domains**, and add a `CNAME` record for `knurl` pointing to `<project>.pages.dev` in your DNS provider for `nisi.dev`. Pull request jobs never access Cloudflare secrets.
+Once `nisi.dev` is active as a Cloudflare zone, the first `wrangler deploy` automatically creates the `knurl-site` Worker, uploads `site/dist`, and provisions the `knurl.nisi.dev` custom domain, DNS record, and TLS certificate. Pull request jobs never access Cloudflare secrets.

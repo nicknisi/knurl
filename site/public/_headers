@@ -1,4 +1,6 @@
 /install.sh
+  ! Content-Type
   Content-Type: text/plain; charset=utf-8
-  X-Content-Type-Options: nosniff
+  ! Cache-Control
   Cache-Control: public, max-age=300
+  X-Content-Type-Options: nosniff
