@@ -461,8 +461,40 @@ priv fn update(mut s: Editor, move msg: Msg) needs { std.sys.Fs } {
         }
         .AddCamera { item } => {
             let next = s.cfg.camera.clone()
-            if has_camera(next.sources, item.id) || next.sources.len() >= 8 { return }
-            next.sources.push(move item)
+            if has_camera(next.sources, item.id) { return }
+            // Upgrade a disconnected legacy port-based mac: entry with the same
+            // name in-place instead of appending a duplicate row.
+            let replaced = false
+            if item.id.starts_with("usb:") {
+                for i in 0..next.sources.len() {
+                    let old = next.sources[i]
+                    if old.name == item.name && old.id.starts_with("mac:") && !has_camera(s.inventory, old.id) {
+                        let old_id = old.id.clone()
+                        let new_id = item.id.clone()
+                        next.sources[i] = item.clone()
+                        if next.cameras.remove(old_id) is .Some(prof) {
+                            if !next.cameras.contains(new_id) { next.cameras.insert(new_id.clone(), move prof) }
+                        }
+                        let skeys = next.scenes.keys()
+                        for sk in skeys {
+                            let sc_opt = next.scenes.get_view(sk)
+                            if sc_opt is .Some(sc) && sc.camera == .Some(old_id.clone()) {
+                                if next.scenes.remove(sk) is .Some(updated) {
+                                    updated.camera = .Some(new_id.clone())
+                                    next.scenes.insert(sk.clone(), move updated)
+                                }
+                            }
+                        }
+                        if s.cam_profile_id == old_id { s.cam_profile_id = new_id }
+                        replaced = true
+                        break
+                    }
+                }
+            }
+            if !replaced {
+                if next.sources.len() >= 8 { return }
+                next.sources.push(move item)
+            }
             save_camera(mut s, next)
             return
         }

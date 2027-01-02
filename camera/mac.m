@@ -32,45 +32,59 @@ static NSString *hex(NSString *value) {
     return result;
 }
 
-// AVFoundation doesn't expose the USB serial. Only join the two inventories
-// when exactly one physical device has this vendor/product pair. If a unique
-// USB camera has no serial (such as Insta360 Link 2C), assign a port-independent
-// usb:vid:pid key so moving USB-C/Thunderbolt ports doesn't break saved sources.
-static NSDictionary *serials(void) {
+// AVFoundation doesn't expose USB serial numbers directly. Look up each USB
+// device in IOKit by its exact (VendorID, ProductID, locationID) so identical
+// models with distinct hardware serials (such as two Studio Displays) each get
+// a stable, port-independent usb:vid:pid:serial ID. When a single physical USB
+// camera has no serial (such as Insta360 Link 2C), assign a port-independent
+// usb:vid:pid ID so moving USB-C/Thunderbolt ports never duplicates it.
+static void usbLookup(NSMutableDictionary<NSString *, NSString *> *byLoc,
+                      NSMutableDictionary<NSString *, NSString *> *byModel) {
     io_iterator_t iter;
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &iter))
-        return result;
+        return;
+    NSMutableDictionary<NSString *, NSNumber *> *modelCount = [NSMutableDictionary dictionary];
     io_object_t service;
     while ((service = IOIteratorNext(iter))) {
         CFMutableDictionaryRef properties = NULL;
         if (!IORegistryEntryCreateCFProperties(service, &properties, NULL, 0)) {
             NSDictionary *p = CFBridgingRelease(properties);
-            NSString *model = [NSString stringWithFormat:@"VendorID_%@ ProductID_%@", p[@"idVendor"], p[@"idProduct"]];
-            NSString *serial = p[@"USB Serial Number"];
-            if (result[model]) {
-                result[model] = @"";
-            } else if ([serial isKindOfClass:NSString.class] && serial.length) {
-                result[model] = [NSString stringWithFormat:@"usb:%04x:%04x:%@",
-                    [p[@"idVendor"] unsignedIntValue], [p[@"idProduct"] unsignedIntValue], hex(serial)];
-            } else if (p[@"idVendor"] && p[@"idProduct"]) {
-                result[model] = [NSString stringWithFormat:@"usb:%04x:%04x",
-                    [p[@"idVendor"] unsignedIntValue], [p[@"idProduct"] unsignedIntValue]];
-            } else {
-                result[model] = @"";
+            NSNumber *vidN = p[@"idVendor"];
+            NSNumber *pidN = p[@"idProduct"];
+            if ([vidN isKindOfClass:NSNumber.class] && [pidN isKindOfClass:NSNumber.class]) {
+                unsigned vid = vidN.unsignedIntValue;
+                unsigned pid = pidN.unsignedIntValue;
+                NSString *model = [NSString stringWithFormat:@"VendorID_%u ProductID_%u", vid, pid];
+                modelCount[model] = @([modelCount[model] integerValue] + 1);
+                NSString *serial = p[@"USB Serial Number"];
+                BOOL hasSerial = [serial isKindOfClass:NSString.class] && serial.length > 0;
+                NSString *key = hasSerial
+                    ? [NSString stringWithFormat:@"usb:%04x:%04x:%@", vid, pid, hex(serial)]
+                    : [NSString stringWithFormat:@"usb:%04x:%04x", vid, pid];
+                NSNumber *locN = p[@"locationID"];
+                if (hasSerial && [locN isKindOfClass:NSNumber.class]) {
+                    NSString *locKey = [NSString stringWithFormat:@"%@:%u", model, locN.unsignedIntValue];
+                    byLoc[locKey] = key;
+                }
+                if (byModel[model]) byModel[model] = @"";
+                else byModel[model] = key;
             }
         }
         IOObjectRelease(service);
     }
     IOObjectRelease(iter);
-    return result;
+    for (NSString *model in modelCount) {
+        if ([modelCount[model] integerValue] > 1) byModel[model] = @"";
+    }
 }
 
 static NSDictionary<NSString *, AVCaptureDevice *> *inventory(void) {
     NSArray *types = @[AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal];
     NSArray *devices = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
                            mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified].devices;
-    NSDictionary *usb = serials();
+    NSMutableDictionary<NSString *, NSString *> *byLoc = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *byModel = [NSMutableDictionary dictionary];
+    usbLookup(byLoc, byModel);
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSMutableSet *duplicates = [NSMutableSet set];
     for (AVCaptureDevice *dev in devices) {
@@ -78,8 +92,14 @@ static NSDictionary<NSString *, AVCaptureDevice *> *inventory(void) {
             (dev.transportType != 'usb ' && ![dev.deviceType isEqual:AVCaptureDeviceTypeBuiltInWideAngleCamera])) continue;
         NSString *key = nil;
         NSRange prefix = [dev.modelID rangeOfString:@"VendorID_"];
-        if (dev.transportType == 'usb ' && prefix.location != NSNotFound)
-            key = usb[[dev.modelID substringFromIndex:prefix.location]];
+        if (dev.transportType == 'usb ' && prefix.location != NSNotFound) {
+            NSString *model = [dev.modelID substringFromIndex:prefix.location];
+            uint32_t loc = 0;
+            if (kn_uvc_location_from_unique_id(dev.uniqueID.UTF8String, &loc)) {
+                key = byLoc[[NSString stringWithFormat:@"%@:%u", model, loc]];
+            }
+            if (!key.length) key = byModel[model];
+        }
         if (!key.length) key = [@"mac:" stringByAppendingString:hex(dev.uniqueID)];
         if (result[key]) [duplicates addObject:key];
         result[key] = dev;
@@ -238,6 +258,27 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
 - (instancetype)initWithFormatIndex:(int)fmtIndex pipeline:(KnPipeline *)pipe;
 @end
 
+// CoreMediaIO returns NULL queue when queueAlteredProc is NULL on macOS 15+.
+static void sinkQueueAltered(CMIOStreamID stream, void *token, void *refCon) {
+    (void)stream; (void)token; (void)refCon;
+}
+
+static void syncSinkFormat(int fmtIndex) {
+    if (!sink || fmtIndex < 0 || fmtIndex >= 3) return;
+    CMVideoFormatDescriptionRef desc = NULL;
+    if (CMVideoFormatDescriptionCreate(NULL, kCVPixelFormatType_32BGRA,
+                                       kFormats[fmtIndex].w, kFormats[fmtIndex].h,
+                                       NULL, &desc) == 0 && desc) {
+        CMIOObjectPropertyAddress a = {
+            kCMIOStreamPropertyFormatDescription,
+            kCMIOObjectPropertyScopeGlobal,
+            kCMIOObjectPropertyElementMain
+        };
+        CMIOObjectSetPropertyData(sink, &a, 0, NULL, sizeof(desc), &desc);
+        CFRelease(desc);
+    }
+}
+
 @implementation Sender
 - (instancetype)initWithFormatIndex:(int)fmtIndex pipeline:(KnPipeline *)pipe {
     if (!(self = [super init])) return nil;
@@ -246,14 +287,20 @@ static void selectDeviceFormat(AVCaptureDevice *physical, int targetW, int targe
     pipeline = pipe;
     int w = kFormats[fmtIndex].w;
     int h = kFormats[fmtIndex].h;
+    syncSinkFormat(fmtIndex);
     NSDictionary *attrs = @{
         (id)kCVPixelBufferWidthKey: @(w),
         (id)kCVPixelBufferHeightKey: @(h),
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{}
     };
-    if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &pool) ||
-        CMIOStreamCopyBufferQueue(sink, NULL, NULL, &queue) || !queue) return nil;
+    CVReturn poolErr = CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &pool);
+    OSStatus qErr = poolErr ? 0 : CMIOStreamCopyBufferQueue(sink, sinkQueueAltered, NULL, &queue);
+    if (poolErr || qErr || !queue) {
+        fprintf(stderr, "Knurl Camera: sink queue failed (pool=%d cmio=%d queue=%p)\n",
+                (int)poolErr, (int)qErr, (void *)queue);
+        return nil;
+    }
     self.lastFrame = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     return self;
 }
@@ -799,9 +846,13 @@ bool kn_cam_open(const uint8_t *data, size_t n) {
         next.delivery = dispatch_queue_create("knurl.video", DISPATCH_QUEUE_SERIAL);
         [output setSampleBufferDelegate:next queue:next.delivery];
         [session addOutput:output];
-        [session commitConfiguration];
         selectDeviceFormat(physical, kFormats[fmtIdx].w, kFormats[fmtIdx].h);
-        if (CMIODeviceStartStream(device, sink)) return false;
+        [session commitConfiguration];
+        OSStatus startErr = CMIODeviceStartStream(device, sink);
+        if (startErr) {
+            fprintf(stderr, "Knurl Camera: start sink stream failed (%d)\n", (int)startErr);
+            return false;
+        }
         next.session = session;
         sender = next;
         os_unfair_lock_lock(&stateLock);
