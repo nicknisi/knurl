@@ -590,7 +590,7 @@ static void kn_face_tracker_step(KnFaceTracker *t, KnFramingMode mode, double fo
 
     double dt = 1.0 / 30.0;
     if (t->lastRenderNs > 0 && nowNs >= t->lastRenderNs) {
-        dt = kn_clamp((double)(nowNs - t->lastRenderNs) * 1e-9, 0.008, 0.10);
+        dt = kn_clamp((double)(nowNs - t->lastRenderNs) * 1e-9, 0.008, 0.045);
     }
     t->lastRenderNs = nowNs;
 
@@ -1042,13 +1042,15 @@ static CIImage *kn_decode_raster_base(NSData *data) {
                 }
                 CVPixelBufferRef oldMask = NULL;
                 os_unfair_lock_lock(&self->_maskLock);
-                self->_segRuns++;
-                self->_lastSegMs = ms;
-                if (ms > self->_maxSegMs) self->_maxSegMs = ms;
-                if (newMask && epoch == self->_segEpoch && !atomic_load(&self->_destroyed)) {
-                    oldMask = self->_latestMask;
-                    self->_latestMask = newMask;
-                    newMask = NULL;
+                if (epoch == self->_segEpoch && !atomic_load(&self->_destroyed)) {
+                    self->_segRuns++;
+                    self->_lastSegMs = ms;
+                    if (ms > self->_maxSegMs) self->_maxSegMs = ms;
+                    if (newMask) {
+                        oldMask = self->_latestMask;
+                        self->_latestMask = newMask;
+                        newMask = NULL;
+                    }
                 }
                 os_unfair_lock_unlock(&self->_maskLock);
                 if (oldMask) CVPixelBufferRelease(oldMask);
@@ -1078,11 +1080,13 @@ static CIImage *kn_decode_raster_base(NSData *data) {
                 uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 double ms = (double)(t1 - t0) * 1e-6;
                 os_unfair_lock_lock(&self->_faceLock);
-                self->_faceRuns++;
-                self->_lastFaceMs = ms;
-                if (ms > self->_maxFaceMs) self->_maxFaceMs = ms;
-                if (ok && epoch == self->_faceEpoch && !atomic_load(&self->_destroyed)) {
-                    kn_face_tracker_ingest(&self->_tracker, req.results ?: @[], t1);
+                if (epoch == self->_faceEpoch && !atomic_load(&self->_destroyed)) {
+                    self->_faceRuns++;
+                    self->_lastFaceMs = ms;
+                    if (ms > self->_maxFaceMs) self->_maxFaceMs = ms;
+                    if (ok) {
+                        kn_face_tracker_ingest(&self->_tracker, req.results ?: @[], t1);
+                    }
                 }
                 os_unfair_lock_unlock(&self->_faceLock);
             }
